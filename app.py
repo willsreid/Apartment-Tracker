@@ -10,8 +10,9 @@ import hmac
 import io
 import os
 import re
+import time
 from datetime import timedelta
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 from flask import (Flask, Response, flash, jsonify, redirect, render_template,
                    request, session, url_for)
@@ -177,11 +178,18 @@ def _city_state(address):
 
 
 def _zillow_link(address):
-    """A working Zillow search link for an address (instant fallback)."""
-    slug = re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
-    if slug:
-        return f"https://www.zillow.com/homes/{slug}_rb/"
-    return ""
+    """Fallback link: a targeted Google search for this address on Zillow."""
+    if not address:
+        return ""
+    return "https://www.google.com/search?q=" + quote_plus(f"{address} site:zillow.com")
+
+
+def _find_direct_url(name, address, budget=5):
+    """Find the direct Zillow listing URL for a name/address (bounded search)."""
+    try:
+        return enrich._find_zillow_url(name, address, time.time() + budget)
+    except Exception:
+        return None
 
 
 SORT_MAP = {
@@ -669,6 +677,13 @@ def api_create_listing():
     )
     db.session.add(listing)
     db.session.commit()
+
+    # Try to upgrade to the direct Zillow listing URL (bounded, best-effort).
+    direct = _find_direct_url(name, address)
+    if direct:
+        listing.zillow_url = direct
+        db.session.commit()
+
     listing.review_reason = _review_reason(listing)
     listing.needs_review = bool(listing.review_reason)
     db.session.commit()
