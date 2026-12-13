@@ -17,17 +17,22 @@ try:
     from app import app  # noqa: E402
 except Exception:  # noqa: BLE001
     _traceback = traceback.format_exc()
-    from flask import Flask  # noqa: E402
+    print(_traceback, file=sys.stderr, flush=True)
 
-    app = Flask(__name__)
-
-    @app.route("/")
-    @app.route("/<path:path>")
-    def _import_error(path=""):
-        html = (
+    # Raw WSGI fallback (no Flask/dependency needed) so the real error is
+    # always visible instead of a generic FUNCTION_INVOCATION_FAILED.
+    def app(environ, start_response):
+        body = (
             "<!doctype html><html><body style='font-family:monospace;white-space:pre-wrap'>"
             "<h3>App failed to import:</h3><pre>"
             + _traceback.replace("<", "&lt;").replace(">", "&gt;")
             + "</pre></body></html>"
+        ).encode("utf-8")
+        start_response(
+            "500 Internal Server Error",
+            [
+                ("Content-Type", "text/html; charset=utf-8"),
+                ("Content-Length", str(len(body))),
+            ],
         )
-        return html, 500
+        return [body]
