@@ -37,7 +37,9 @@ def _database_uri():
     return "sqlite:///./data.db"
 
 
-app = Flask(__name__)
+# instance_path is /tmp because Vercel's filesystem is read-only and
+# Flask-SQLAlchemy tries to mkdir the instance folder during init_app().
+app = Flask(__name__, instance_path="/tmp")
 app.config["SQLALCHEMY_DATABASE_URI"] = _database_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
