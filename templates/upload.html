@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upload screenshots · Apartment Tracker</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="{{ url_for('static', filename='upload.js') }}" defer></script>
+</head>
+<body>
+  <nav>
+    <div class="nav-inner">
+      <a class="brand" href="/">🏢 Apartment Tracker</a>
+      <div class="nav-links">
+        <a href="/">My listings →</a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <h1>📷 Upload screenshots</h1>
+    <p class="muted">Pick your Zillow screenshots. Your phone reads each one and adds it
+      automatically — you'll see the results here as it goes.</p>
+
+    <label class="upload-drop">
+      <div class="upload-icon">＋</div>
+      <div class="upload-cta">Tap to choose screenshots</div>
+      <div class="muted small">You can pick several at once</div>
+      <input type="file" id="file" accept="image/*" multiple>
+    </label>
+
+    <div id="file-list" class="muted small" style="margin: 8px 0;"></div>
+
+    <button class="btn green" id="start" type="button">Upload &amp; process</button>
+    <div class="progress"><div id="bar"></div></div>
+    <div id="status" class="muted small"></div>
+    <div id="results"></div>
+  </main>
+</body>
+</html>

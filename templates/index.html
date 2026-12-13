@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apartment Tracker</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <nav>
+    <div class="nav-inner">
+      <a class="brand" href="/">🏢 Apartment Tracker</a>
+      <div class="nav-links">
+        <a href="/upload">📷 Upload</a>
+        <a href="/api/export">⬇️ Export CSV</a>
+        {% if auth_enabled %}<a href="/logout">Log out</a>{% endif %}
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <div class="toolbar card">
+      <input type="text" id="q" placeholder="Search address or name…" class="grow">
+      <select id="status">
+        <option value="">All statuses</option>
+        <option>watchlist</option>
+        <option>interested</option>
+        <option>tour_scheduled</option>
+        <option>toured</option>
+        <option>applied</option>
+        <option>offer</option>
+        <option>leased</option>
+        <option>rejected</option>
+        <option>archived</option>
+      </select>
+      <label class="small"><input type="checkbox" id="review"> Needs review</label>
+    </div>
+
+    <div class="layout">
+      <div id="list"><p class="muted">Loading…</p></div>
+      <div id="map"></div>
+    </div>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

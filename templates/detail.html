@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ listing.name or listing.address or 'Listing' }} · Apartment Tracker</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <nav>
+    <div class="nav-inner">
+      <a class="brand" href="/">🏢 Apartment Tracker</a>
+      <div class="nav-links">
+        <a href="/">← My listings</a>
+        {% if auth_enabled %}<a href="/logout">Log out</a>{% endif %}
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <h1>{{ listing.name or listing.address or ('Listing ' ~ listing.id) }}</h1>
+    <p class="muted">{{ listing.address or '' }}{% if listing.neighborhood %} · {{ listing.neighborhood }}{% endif %}</p>
+
+    <div class="layout">
+      <div class="card">
+        {% if listing.source_image %}
+          <img src="/image/{{ listing.id }}" alt="screenshot"
+               style="width:100%; border-radius:8px; display:block; margin-bottom:12px;">
+        {% endif %}
+        {% if listing.latitude and listing.longitude %}
+          <div id="map" style="height:260px;"></div>
+        {% endif %}
+      </div>
+
+      <form class="card" id="edit-form">
+        <div class="grid-form">
+          <label class="field full">Name
+            <input type="text" name="name" value="{{ listing.name or '' }}">
+          </label>
+          <label class="field full">Address
+            <input type="text" name="address" value="{{ listing.address or '' }}">
+          </label>
+          <label class="field">City <input type="text" name="city" value="{{ listing.city or '' }}"></label>
+          <label class="field">State <input type="text" name="state" value="{{ listing.state or '' }}"></label>
+          <label class="field">Price <input type="number" name="price" value="{{ listing.price if listing.price is not none else '' }}"></label>
+          <label class="field">Beds <input type="number" step="0.5" name="beds" value="{{ listing.beds if listing.beds is not none else '' }}"></label>
+          <label class="field">Baths <input type="number" step="0.5" name="baths" value="{{ listing.baths if listing.baths is not none else '' }}"></label>
+          <label class="field">Sqft <input type="number" name="sqft" value="{{ listing.sqft if listing.sqft is not none else '' }}"></label>
+          <label class="field full">Zillow URL <input type="url" name="zillow_url" value="{{ listing.zillow_url or '' }}"></label>
+          <label class="field">Status
+            <select name="status">
+              {% for s in statuses %}<option value="{{ s }}" {% if listing.status == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field">Priority
+            <select name="priority">
+              {% for p in priorities %}<option value="{{ p }}" {% if listing.priority == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field">Rating (1–5)
+            <input type="number" name="rating" min="1" max="5" value="{{ listing.rating if listing.rating is not none else '' }}">
+          </label>
+          <label class="field"><input type="checkbox" name="favorite" {% if listing.favorite %}checked{% endif %}> Favorite</label>
+          <label class="field"><input type="checkbox" name="needs_review" {% if listing.needs_review %}checked{% endif %}> Needs review</label>
+          <label class="field full">Notes
+            <textarea name="notes" rows="4">{{ listing.notes or '' }}</textarea>
+          </label>
+        </div>
+        <div style="display:flex; gap:10px; margin-top:14px;">
+          <button class="btn" type="submit">Save changes</button>
+          <button class="btn danger" type="button" id="delete-btn">Delete</button>
+          <span id="save-msg" class="muted small"></span>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+  (function () {
+    'use strict';
+    var id = {{ listing.id }};
+    {% if listing.latitude and listing.longitude %}
+    if (window.L) {
+      var map = L.map('map').setView([{{ listing.latitude }}, {{ listing.longitude }}], 14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+      }).addTo(map);
+      L.marker([{{ listing.latitude }}, {{ listing.longitude }}]).addTo(map);
+    }
+    {% endif %}
+
+    var form = document.getElementById('edit-form');
+    var msg = document.getElementById('save-msg');
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var data = {
+        name: form.name.value,
+        address: form.address.value,
+        city: form.city.value,
+        state: form.state.value,
+        price: form.price.value === '' ? null : parseInt(form.price.value, 10),
+        beds: form.beds.value === '' ? null : parseFloat(form.beds.value),
+        baths: form.baths.value === '' ? null : parseFloat(form.baths.value),
+        sqft: form.sqft.value === '' ? null : parseInt(form.sqft.value, 10),
+        zillow_url: form.zillow_url.value,
+        status: form.status.value,
+        priority: form.priority.value,
+        rating: form.rating.value === '' ? null : parseInt(form.rating.value, 10),
+        favorite: form.favorite.checked,
+        needs_review: form.needs_review.checked,
+        notes: form.notes.value,
+      };
+      msg.textContent = 'Saving…';
+      fetch('/api/listings/' + id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      }).then(function (r) { return r.json(); })
+        .then(function (res) {
+          if (res.ok) { msg.textContent = 'Saved ✓'; }
+          else { msg.textContent = 'Error: ' + (res.error || 'unknown'); }
+        })
+        .catch(function () { msg.textContent = 'Could not save.'; });
+    });
+
+    document.getElementById('delete-btn').addEventListener('click', function () {
+      if (!window.confirm('Delete this listing?')) return;
+      fetch('/api/listings/' + id, { method: 'DELETE' })
+        .then(function () { window.location.href = '/'; });
+    });
+  })();
+  </script>
+</body>
+</html>
