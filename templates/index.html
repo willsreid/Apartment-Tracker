@@ -20,6 +20,13 @@
   </nav>
 
   <main>
+    {% if ephemeral %}
+    <div class="card" style="border-color: var(--warn); margin-bottom: 14px;">
+      <p class="muted" style="margin:0;">⚠️ Temporary storage — add the free Postgres
+        database in Vercel (<b>Storage → Postgres</b>) so your listings are saved permanently.</p>
+    </div>
+    {% endif %}
+
     <div class="toolbar card">
       <input type="text" id="q" placeholder="Search address or name…" class="grow">
       <select id="status">

@@ -30,7 +30,10 @@ def _database_uri():
             if url.startswith("postgres://"):
                 url = url.replace("postgres://", "postgresql://", 1)
             return url
-    # Local development/testing fallback.
+    # No Postgres configured. On Vercel the filesystem is read-only except
+    # /tmp, so put the ephemeral SQLite file there instead of crashing.
+    if os.environ.get("VERCEL"):
+        return "sqlite:////tmp/data.db"
     return "sqlite:///./data.db"
 
 
@@ -53,8 +56,18 @@ db.init_app(app)
 
 PASSWORD = os.environ.get("APARTMENT_TRACKER_PASSWORD", "")
 
+_has_postgres = bool(
+    os.environ.get("DATABASE_URL")
+    or os.environ.get("POSTGRES_URL_NON_POOLING")
+    or os.environ.get("POSTGRES_URL")
+)
+EPHEMERAL = bool(os.environ.get("VERCEL")) and not _has_postgres
+
 with app.app_context():
-    db.create_all()
+    try:
+        db.create_all()
+    except Exception as exc:  # keep the app importable if the DB is unreachable
+        print(f"[db] create_all failed (continuing): {exc}", flush=True)
 
 
 # --- helpers ----------------------------------------------------------------
@@ -151,7 +164,7 @@ def healthz():
 
 @app.route("/")
 def index():
-    return render_template("index.html", auth_enabled=bool(PASSWORD))
+    return render_template("index.html", auth_enabled=bool(PASSWORD), ephemeral=EPHEMERAL)
 
 
 @app.route("/upload")
