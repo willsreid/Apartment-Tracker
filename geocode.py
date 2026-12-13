@@ -3,23 +3,15 @@
 Includes a simple in-memory cache and a 1s throttle to respect Nominatim's
 usage policy (1 request/second).
 """
+import json
 import time
-
-from geopy.exc import GeocoderServiceError, GeocoderTimedOut
-from geopy.geocoders import Nominatim
+import urllib.parse
+import urllib.request
 
 from config import Config
 
-_geocoder = None
 _cache = {}
 _last_call = 0.0
-
-
-def _get_geocoder():
-    global _geocoder
-    if _geocoder is None:
-        _geocoder = Nominatim(user_agent=Config.GEOCODER_USER_AGENT, timeout=10)
-    return _geocoder
 
 
 def _throttle():
@@ -54,28 +46,37 @@ def geocode(address, city="Portland", state="OR"):
             continue
 
         _throttle()
+        params = urllib.parse.urlencode({
+            "q": query,
+            "format": "json",
+            "limit": 1,
+            "addressdetails": 1,
+        })
+        url = "https://nominatim.openstreetmap.org/search?" + params
+        req = urllib.request.Request(url, headers={
+            "User-Agent": Config.GEOCODER_USER_AGENT,
+            "Accept": "application/json",
+        })
         try:
-            loc = _get_geocoder().geocode(query, addressdetails=True)
-        except (GeocoderServiceError, GeocoderTimedOut) as exc:
-            print(f"[geocode] error for {query!r}: {exc}")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            print(f"[geocode] error for {query!r}: {exc}", flush=True)
             continue
-        if not loc:
+        if not data:
             _cache[key] = None
             continue
 
-        raw_addr = loc.raw.get("address", {})
+        raw = data[0].get("address", {})
         neighborhood = (
-            raw_addr.get("suburb")
-            or raw_addr.get("neighbourhood")
-            or raw_addr.get("quarter")
-            or raw_addr.get("city")
-            or ""
+            raw.get("suburb") or raw.get("neighbourhood")
+            or raw.get("quarter") or raw.get("city") or ""
         )
         result = {
-            "lat": loc.latitude,
-            "lng": loc.longitude,
+            "lat": float(data[0]["lat"]),
+            "lng": float(data[0]["lon"]),
             "neighborhood": neighborhood,
-            "display": loc.address,
+            "display": data[0].get("display_name", ""),
         }
         _cache[key] = result
         return result
