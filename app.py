@@ -28,7 +28,9 @@ import geocode
 
 
 def _database_uri():
-    for key in ("DATABASE_URL", "POSTGRES_URL_NON_POOLING", "POSTGRES_URL"):
+    # Prefer the non-pooling (direct) URL: simplest + most reliable for a
+    # low-traffic SQLAlchemy app (avoids pgbouncer/prepared-statement issues).
+    for key in ("POSTGRES_URL_NON_POOLING", "DATABASE_URL", "POSTGRES_URL"):
         url = os.environ.get(key, "").strip()
         if url:
             if url.startswith("postgresql://"):
