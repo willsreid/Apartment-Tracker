@@ -27,8 +27,10 @@ def _database_uri():
     for key in ("DATABASE_URL", "POSTGRES_URL_NON_POOLING", "POSTGRES_URL"):
         url = os.environ.get(key, "").strip()
         if url:
+            if url.startswith("postgresql://"):
+                return "postgresql+psycopg://" + url[len("postgresql://"):]
             if url.startswith("postgres://"):
-                url = url.replace("postgres://", "postgresql://", 1)
+                return "postgresql+psycopg://" + url[len("postgres://"):]
             return url
     # No Postgres configured. On Vercel the filesystem is read-only except
     # /tmp, so put the ephemeral SQLite file there instead of crashing.
