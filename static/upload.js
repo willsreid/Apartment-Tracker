@@ -106,9 +106,9 @@
           var ocrCanvas = scaledCanvas(img, 1600);
           return worker.recognize(ocrCanvas).then(function (res) {
             var text = (res && res.data && res.data.text) || '';
-            var storeCanvas = scaledCanvas(img, 1200);
+            var storeCanvas = scaledCanvas(img, 2600);
             var thumbCanvas = scaledCanvas(img, 320);
-            var imageB64 = storeCanvas.toDataURL('image/jpeg', 0.85);
+            var imageB64 = storeCanvas.toDataURL('image/jpeg', 0.92);
             var thumbB64 = thumbCanvas.toDataURL('image/jpeg', 0.8);
             return postListing({ text: text, image_b64: imageB64, thumb_b64: thumbB64 });
           });
