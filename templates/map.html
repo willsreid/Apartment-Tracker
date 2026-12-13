@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="map-full">
+  <div class="space-between mb">
+    <h1>Map</h1>
+    <span class="muted small">{{ markers|length }} pinned</span>
+  </div>
+  <div id="map"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>window.MARKERS = {{ markers|tojson }}; initMap();</script>
+{% endblock %}

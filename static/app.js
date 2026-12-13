@@ -1,129 +1,88 @@
-(function () {
-  'use strict';
+// Shared helpers for the Apartment Tracker UI.
 
-  var map = null;
-  var markers = null;
+function escapeHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 
-  function initMap() {
-    if (!window.L || map) return;
-    map = L.map('map').setView([45.52, -122.68], 11);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 18,
-    }).addTo(map);
-    markers = L.layerGroup().addTo(map);
-  }
+function fmtPrice(v) {
+  return v == null || v === "" ? "" : "$" + Number(v).toLocaleString() + "/mo";
+}
 
-  function money(v) {
-    return v == null ? '—' : '$' + Number(v).toLocaleString();
-  }
-  function fmtNum(v) {
-    return (v == null || v === '') ? '—' : String(v);
-  }
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
+function makeMap(elementId, opts) {
+  const map = L.map(elementId, opts || {}).setView([45.5152, -122.6784], 11);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors",
+  }).addTo(map);
+  return map;
+}
 
-  function render(rows) {
-    var list = document.getElementById('list');
-    if (!rows.length) {
-      list.innerHTML = '<div class="card"><p class="muted">No listings yet. ' +
-        '<a href="/upload">Upload screenshots</a> to get started.</p></div>';
-    } else {
-      list.innerHTML = rows.map(function (r) {
-        var img = r.has_image
-          ? '<img src="/thumb/' + r.id + '" alt="">'
-          : '<img src="" alt="" style="visibility:hidden">';
-        var review = r.needs_review ? ' <span class="badge">review</span>' : '';
-        var title = esc(r.name || r.address || ('Listing ' + r.id));
-        return '<a class="listing" href="/listing/' + r.id + '">' + img +
-          '<div class="info"><div class="title">' + title + review + '</div>' +
-          '<div class="addr">' + esc(r.address) + '</div>' +
-          '<div class="meta">' + money(r.price) + ' · ' + fmtNum(r.beds) + ' bd · ' +
-          fmtNum(r.baths) + ' ba' + (r.sqft ? ' · ' + fmtNum(r.sqft) + ' ft²' : '') +
-          ' · ' + esc(r.status || '') + '</div></div></a>';
-      }).join('');
-    }
+// Full-screen map page.
+function initMap() {
+  const map = makeMap("map");
+  const markers = window.MARKERS || [];
+  const bounds = [];
+  const byId = {};
+  markers.forEach(function (m) {
+    const lines = [
+      "<b>" + escapeHtml(m.name) + "</b>",
+      escapeHtml(m.address),
+      [fmtPrice(m.price), m.beds != null ? m.beds + " bd" : "", m.baths != null ? m.baths + " ba" : "", m.sqft != null ? m.sqft + " sqft" : ""].filter(Boolean).join(" · "),
+      '<a href="/listing/' + m.id + '">Open →</a>',
+    ];
+    const mk = L.marker([m.lat, m.lng]).addTo(map).bindPopup(lines.join("<br>"));
+    byId[m.id] = mk;
+    bounds.push([m.lat, m.lng]);
+  });
+  if (bounds.length) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+  window._mapMarkers = byId;
+}
 
-    if (markers) {
-      markers.clearLayers();
-      rows.forEach(function (r) {
-        if (r.latitude != null && r.longitude != null) {
-          var label = esc(r.name || r.address);
-          var popup = '<b>' + label + '</b><br>' + esc(r.address || '') +
-            '<br>' + money(r.price) + ' · <a href="/listing/' + r.id + '">View</a>';
-          L.marker([r.latitude, r.longitude]).bindPopup(popup).addTo(markers);
-        }
-      });
-    }
-  }
+// Hybrid list + map page.
+function initHybrid() {
+  const map = makeMap("map");
+  const markers = window.MARKERS || [];
+  const bounds = [];
+  const byId = {};
+  markers.forEach(function (m) {
+    const mk = L.marker([m.lat, m.lng]).addTo(map).bindPopup(
+      "<b>" + escapeHtml(m.name) + "</b><br>" + escapeHtml(m.address) +
+      '<br><a href="/listing/' + m.id + '">Open →</a>'
+    );
+    byId[m.id] = mk;
+    bounds.push([m.lat, m.lng]);
+  });
+  if (bounds.length) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+  window._mapMarkers = byId;
 
-  function load() {
-    var params = new URLSearchParams();
-    var q = (document.getElementById('q').value || '').trim();
-    var status = document.getElementById('status').value;
-    var review = document.getElementById('review').checked;
-    var minPrice = (document.getElementById('min_price').value || '').trim();
-    var maxPrice = (document.getElementById('max_price').value || '').trim();
-    var minBeds = (document.getElementById('min_beds').value || '').trim();
-    var minSqft = (document.getElementById('min_sqft').value || '').trim();
-    if (q) params.set('q', q);
-    if (status) params.set('status', status);
-    if (review) params.set('review', '1');
-    if (minPrice) params.set('min_price', minPrice);
-    if (maxPrice) params.set('max_price', maxPrice);
-    if (minBeds) params.set('min_beds', minBeds);
-    if (minSqft) params.set('min_sqft', minSqft);
-
-    fetch('/api/listings?' + params.toString())
-      .then(function (r) { return r.json(); })
-      .then(function (rows) {
-        render(rows);
-        initMap();
-        if (map && rows.length) {
-          var withGeo = rows.filter(function (r) { return r.latitude != null; });
-          if (withGeo.length) {
-            var bounds = L.latLngBounds(withGeo.map(function (r) { return [r.latitude, r.longitude]; }));
-            map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
-          }
-        }
-      })
-      .catch(function (e) {
-        document.getElementById('list').innerHTML =
-          '<div class="card"><p class="muted">Could not load listings.</p></div>';
-      });
-  }
-
-  var debounceTimer = null;
-  document.addEventListener('DOMContentLoaded', function () {
-    initMap();
-    load();
-    document.getElementById('q').addEventListener('input', function () {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(load, 300);
-    });
-    document.getElementById('status').addEventListener('change', load);
-    document.getElementById('review').addEventListener('change', load);
-    ['min_price', 'max_price', 'min_beds', 'min_sqft'].forEach(function (id) {
-      document.getElementById(id).addEventListener('input', function () {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(load, 400);
-      });
-    });
-    document.getElementById('refetch').addEventListener('click', function () {
-      var btn = document.getElementById('refetch');
-      btn.disabled = true;
-      btn.textContent = '↻ Re-fetching…';
-      fetch('/api/refetch', { method: 'POST' })
-        .then(function (r) { return r.json(); })
-        .then(function () { load(); })
-        .catch(function () {})
-        .then(function () {
-          btn.disabled = false;
-          btn.textContent = '↻ Re-fetch';
-        });
+  document.querySelectorAll(".hybrid-item").forEach(function (el) {
+    el.addEventListener("click", function () {
+      const id = Number(el.dataset.id);
+      const mk = byId[id];
+      if (!mk) return;
+      document.querySelectorAll(".hybrid-item").forEach(function (x) { x.classList.remove("active"); });
+      el.classList.add("active");
+      map.setView(mk.getLatLng(), 16, { animate: true });
+      mk.openPopup();
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
   });
-})();
+}
+
+// Compare selection on the homepage.
+function initCompare() {
+  const btn = document.getElementById("compare-btn");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    const ids = [];
+    document.querySelectorAll(".compare-check:checked").forEach(function (c) { ids.push(c.value); });
+    if (ids.length < 2) { alert("Select at least two listings to compare."); return; }
+    window.location.href = "/compare?ids=" + ids.join(",");
+  });
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  initCompare();
+});

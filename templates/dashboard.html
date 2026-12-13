@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="mb">Dashboard</h1>
+<div class="stat-grid mb">
+  <div class="stat"><div class="v">{{ total }}</div><div class="k">Total listings</div></div>
+  <div class="stat"><div class="v">{{ avg_price|money }}</div><div class="k">Avg rent</div></div>
+  <div class="stat"><div class="v">{{ min_price|money }}</div><div class="k">Min rent</div></div>
+  <div class="stat"><div class="v">{{ max_price|money }}</div><div class="k">Max rent</div></div>
+  <div class="stat"><div class="v">{{ geocoded }}</div><div class="k">On map</div></div>
+  <div class="stat"><div class="v">{{ needs_review }}</div><div class="k">Needs review</div></div>
+</div>
+
+<div class="card">
+  <h2>By status</h2>
+  {% for s in STATUSES %}
+  <div class="flex mb" style="justify-content:space-between">
+    <span>{{ s.replace('_',' ')|title }}</span>
+    <span class="muted">{{ by_status.get(s, 0) }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

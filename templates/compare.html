@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="mb">Compare</h1>
+{% if listings|length < 2 %}
+  <div class="card muted">Select at least two listings from the Home page (check the "compare" box) to see them side by side.</div>
+{% else %}
+<div style="overflow-x:auto">
+  <table class="compare-table">
+    <thead>
+      <tr><th></th>{% for l in listings %}<th><a href="{{ url_for('listing_detail', id=l.id) }}">{{ l.name or l.address }}</a></th>{% endfor %}</tr>
+    </thead>
+    <tbody>
+      <tr><th>Address</th>{% for l in listings %}<td>{{ l.address }}</td>{% endfor %}</tr>
+      <tr><th>Rent</th>{% for l in listings %}<td>{{ l.price|money }}</td>{% endfor %}</tr>
+      <tr><th>Beds</th>{% for l in listings %}<td>{{ l.beds|fnum }}</td>{% endfor %}</tr>
+      <tr><th>Baths</th>{% for l in listings %}<td>{{ l.baths|fnum }}</td>{% endfor %}</tr>
+      <tr><th>Sqft</th>{% for l in listings %}<td>{{ l.sqft|num }}</td>{% endfor %}</tr>
+      <tr><th>Status</th>{% for l in listings %}<td>{{ l.status.replace('_',' ')|title }}</td>{% endfor %}</tr>
+      <tr><th>Rating</th>{% for l in listings %}<td>{% if l.rating %}{{ "★" * l.rating }}{% else %}—{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Parking</th>{% for l in listings %}<td>{{ (l.parking_type or '—').replace('_',' ')|title }}{% if l.parking_fee %} (${{ l.parking_fee }}/mo){% endif %}</td>{% endfor %}</tr>
+      <tr><th>Laundry</th>{% for l in listings %}<td>{{ (l.laundry or '—').replace('_',' ')|title }}</td>{% endfor %}</tr>
+      <tr><th>Pets</th>{% for l in listings %}<td>{% if l.cats_ok or l.dogs_ok %}{% if l.cats_ok %}Cats{% endif %}{% if l.cats_ok and l.dogs_ok %} &amp; {% endif %}{% if l.dogs_ok %}Dogs{% endif %}{% if l.pet_rent %} (+${{ l.pet_rent }}/mo){% endif %}{% else %}—{% endif %}</td>{% endfor %}</tr>
+      <tr><th>App fee</th>{% for l in listings %}<td>{% if l.application_fee %}${{ l.application_fee }}{% else %}—{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Security deposit</th>{% for l in listings %}<td>{% if l.security_deposit %}${{ l.security_deposit }}{% else %}—{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Amenities</th>{% for l in listings %}<td class="small">{% for a in (l.amenities or []) %}<span class="pill">{{ a.replace('_',' ')|title }}</span> {% else %}—{% endfor %}</td>{% endfor %}</tr>
+      <tr><th>Notes</th>{% for l in listings %}<td class="small">{{ l.notes or '—' }}</td>{% endfor %}</tr>
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

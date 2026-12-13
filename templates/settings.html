@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="mb">Settings</h1>
+
+<section class="card mb">
+  <h2>📷 Upload from your phone</h2>
+  <p class="muted small">Open the upload page on your phone, tap to pick screenshots, and they're read and added automatically — from anywhere.</p>
+  <a class="btn green" href="{{ url_for('upload_view') }}">Open upload page</a>
+</section>
+
+<section class="card mb">
+  <h2>Dashboard filters</h2>
+  <p class="muted small">These are the default rent / bedrooms / square-footage filters pre-filled on the Home page. You can still override them per search.</p>
+  <form method="post" action="{{ url_for('settings_save') }}">
+    <div class="form-row">
+      <div class="field"><label>Min rent ($)</label><input type="number" name="min_rent" value="{{ settings.get('min_rent','') }}" min="0"></div>
+      <div class="field"><label>Max rent ($)</label><input type="number" name="max_rent" value="{{ settings.get('max_rent','') }}" min="0"></div>
+      <div class="field"><label>Min beds</label><input type="number" name="min_beds" value="{{ settings.get('min_beds','') }}" min="0" step="0.5"></div>
+      <div class="field"><label>Min sqft</label><input type="number" name="min_sqft" value="{{ settings.get('min_sqft','') }}" min="0"></div>
+    </div>
+    <button class="btn" type="submit">Save settings</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Data</h2>
+  <div class="flex">
+    <a class="btn secondary" href="{{ url_for('export_csv') }}">⬇ Export listings (CSV)</a>
+    <span class="muted small">Listings and screenshots are stored in your Vercel Postgres database.</span>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="mb">List + Map</h1>
+<div class="map-page">
+  <div class="hybrid-list">
+    {% for l in listings %}
+    <div class="hybrid-item" data-id="{{ l.id }}">
+      <div class="small muted">#{{ l.id }} · {{ l.status.replace('_',' ')|title }}{% if l.needs_review %} · ⚠ review{% endif %}</div>
+      <div><b>{{ l.name or l.address }}</b></div>
+      <div class="small muted">{{ l.address }}</div>
+      <div class="small">{{ l.price|money }}{% if l.price %} /mo{% endif %} · {{ l.beds|fnum }}bd {{ l.baths|fnum }}ba {{ l.sqft|num }}sqft</div>
+    </div>
+    {% else %}
+    <div class="card muted">No listings yet.</div>
+    {% endfor %}
+  </div>
+  <div id="map"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>window.MARKERS = {{ markers|tojson }}; initHybrid();</script>
+{% endblock %}

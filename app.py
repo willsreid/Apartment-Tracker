@@ -1,8 +1,8 @@
-"""Apartment Tracker — Vercel web app.
+"""Apartment Tracker — full web app (Vercel).
 
-A single Flask app (one serverless function) with Postgres storage. The phone
-runs OCR (Tesseract.js) and posts the recognized text plus a downscaled image;
-this server extracts the fields, geocodes, dedupes and stores the listing.
+Server-rendered Flask app with the complete feature set. The phone runs OCR
+(Tesseract.js) and posts the recognized text plus a downscaled image; this
+server extracts fields, geocodes, dedupes, stores, and renders the full UI.
 """
 import base64
 import csv
@@ -13,15 +13,18 @@ import re
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from flask import (Flask, Response, jsonify, redirect, render_template,
+from flask import (Flask, Response, flash, jsonify, redirect, render_template,
                    request, session, url_for)
 from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from config import DEFAULT_SETTINGS
+from models import (AMENITY_OPTIONS, LAUNDRY_TYPES, PARKING_TYPES, PRIORITIES,
+                    STATUSES, UTILITY_OPTIONS, ActivityLog, Listing, Setting, db)
 from dedupe import normalize_address
 from extract import extract_fields
+import enrich
 import geocode
-from models import PRIORITIES, STATUSES, Listing, db
 
 
 def _database_uri():
@@ -33,15 +36,11 @@ def _database_uri():
             if url.startswith("postgres://"):
                 return "postgresql+psycopg://" + url[len("postgres://"):]
             return url
-    # No Postgres configured. On Vercel the filesystem is read-only except
-    # /tmp, so put the ephemeral SQLite file there instead of crashing.
     if os.environ.get("VERCEL"):
         return "sqlite:////tmp/data.db"
     return "sqlite:///./data.db"
 
 
-# instance_path is /tmp because Vercel's filesystem is read-only and
-# Flask-SQLAlchemy tries to mkdir the instance folder during init_app().
 app = Flask(__name__, instance_path="/tmp")
 app.config["SQLALCHEMY_DATABASE_URI"] = _database_uri()
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -50,7 +49,7 @@ if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
 app.config["SECRET_KEY"] = os.environ.get(
     "APARTMENT_TRACKER_SECRET", "apartment-tracker-dev-secret"
 )
-app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024  # one downscaled image/req
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("VERCEL"))
@@ -61,67 +60,11 @@ db.init_app(app)
 
 PASSWORD = os.environ.get("APARTMENT_TRACKER_PASSWORD", "")
 
-_has_postgres = bool(
-    os.environ.get("DATABASE_URL")
-    or os.environ.get("POSTGRES_URL_NON_POOLING")
-    or os.environ.get("POSTGRES_URL")
-)
-EPHEMERAL = bool(os.environ.get("VERCEL")) and not _has_postgres
-
 with app.app_context():
     try:
         db.create_all()
-    except Exception as exc:  # keep the app importable if the DB is unreachable
+    except Exception as exc:
         print(f"[db] create_all failed (continuing): {exc}", flush=True)
-
-
-# --- helpers ----------------------------------------------------------------
-
-def _int(value):
-    try:
-        return int(float(str(value).strip()))
-    except (TypeError, ValueError):
-        return None
-
-
-def _float(value):
-    try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def _decode_b64(value):
-    if not value:
-        return None
-    if isinstance(value, str):
-        if value.startswith("data:"):
-            value = value.split(",", 1)[1]
-        try:
-            return base64.b64decode(value)
-        except Exception:
-            return None
-    return None
-
-
-def _review_reason(address, geo):
-    reasons = []
-    if not address:
-        reasons.append("No address detected in screenshot")
-    if address and not geo:
-        reasons.append("Could not geocode the address")
-    return "; ".join(reasons)
-
-
-def _city_state(address):
-    """Pull ('City', 'ST') from the tail of an address like '... , Portland, OR 97217'."""
-    m = re.search(
-        r",\s*([^,\d][^,]*?),\s*([A-Za-z]{2})\b(?:\s+\d{5}(?:-\d{4})?)?\s*$",
-        (address or "").strip(),
-    )
-    if m:
-        return m.group(1).strip(), m.group(2).strip().upper()
-    return "", ""
 
 
 # --- auth ------------------------------------------------------------------
@@ -176,74 +119,492 @@ def healthz():
     return {"ok": True}
 
 
+# --- settings ---------------------------------------------------------------
+
+def get_setting(key, default=""):
+    s = db.session.get(Setting, key)
+    return s.value if s else default
+
+
+def set_setting(key, value):
+    s = db.session.get(Setting, key)
+    if s:
+        s.value = value
+    else:
+        db.session.add(Setting(key=key, value=value))
+    db.session.commit()
+
+
+def get_settings():
+    out = dict(DEFAULT_SETTINGS)
+    for s in Setting.query.all():
+        out[s.key] = s.value
+    return out
+
+
+# --- helpers ----------------------------------------------------------------
+
+def to_int(v, default=None):
+    try:
+        v = str(v).strip()
+        if v == "":
+            return default
+        return int(float(v))
+    except (ValueError, TypeError):
+        return default
+
+
+def to_float(v, default=None):
+    try:
+        v = str(v).strip()
+        if v == "":
+            return default
+        return float(v)
+    except (ValueError, TypeError):
+        return default
+
+
+def _city_state(address):
+    m = re.search(
+        r",\s*([^,\d][^,]*?),\s*([A-Za-z]{2})\b(?:\s+\d{5}(?:-\d{4})?)?\s*$",
+        (address or "").strip(),
+    )
+    if m:
+        return m.group(1).strip(), m.group(2).strip().upper()
+    return "", ""
+
+
+SORT_MAP = {
+    "created": Listing.created_at,
+    "price": Listing.price,
+    "sqft": Listing.sqft,
+    "beds": Listing.beds,
+    "rating": Listing.rating,
+    "name": Listing.name,
+    "address": Listing.address,
+    "tour": Listing.tour_date,
+}
+
+
+def build_query(args):
+    q = Listing.query
+    term = (args.get("q") or "").strip()
+    if term:
+        like = f"%{term}%"
+        q = q.filter(or_(
+            Listing.address.ilike(like),
+            Listing.name.ilike(like),
+            Listing.notes.ilike(like),
+            Listing.neighborhood.ilike(like),
+        ))
+    status = args.get("status") or ""
+    if status and status != "all":
+        q = q.filter(Listing.status == status)
+    if args.get("needs_review") == "1":
+        q = q.filter(Listing.needs_review.is_(True))
+    if args.get("favorite") == "1":
+        q = q.filter(Listing.favorite.is_(True))
+    min_beds = to_float(args.get("min_beds"))
+    if min_beds is not None:
+        q = q.filter(Listing.beds >= min_beds)
+    min_price = to_int(args.get("min_price"))
+    if min_price is not None:
+        q = q.filter(Listing.price >= min_price)
+    max_price = to_int(args.get("max_price"))
+    if max_price is not None:
+        q = q.filter(Listing.price <= max_price)
+    min_sqft = to_int(args.get("min_sqft"))
+    if min_sqft is not None:
+        q = q.filter(Listing.sqft >= min_sqft)
+    parking = args.get("parking") or ""
+    if parking:
+        q = q.filter(Listing.parking_type == parking)
+    if args.get("pets") == "1":
+        q = q.filter(or_(Listing.cats_ok.is_(True), Listing.dogs_ok.is_(True)))
+    sort = args.get("sort", "created")
+    order = args.get("order", "desc")
+    col = SORT_MAP.get(sort, Listing.created_at)
+    q = q.order_by(col.asc() if order == "asc" else col.desc())
+    return q
+
+
+def _review_reason(listing):
+    reasons = []
+    if not listing.address:
+        reasons.append("No address detected in screenshot")
+    if listing.address and not (listing.latitude and listing.longitude):
+        reasons.append("Could not geocode the address")
+    return "; ".join(reasons)
+
+
+def _geocode_and_enrich(listing):
+    """Fill geocode + best-effort Zillow data. Returns True if anything changed."""
+    changed = False
+    if listing.address and not (listing.latitude and listing.longitude):
+        geo = geocode.geocode(listing.address)
+        if geo:
+            listing.latitude = geo["lat"]
+            listing.longitude = geo["lng"]
+            listing.neighborhood = geo.get("neighborhood") or listing.neighborhood
+            changed = True
+    try:
+        enriched = enrich.enrich(listing.name, listing.address) or {}
+    except Exception:
+        enriched = {}
+    if enriched.get("zillow_url") and not listing.zillow_url:
+        listing.zillow_url = enriched["zillow_url"]
+        changed = True
+    for key, attr in (("price", "price"), ("beds", "beds"),
+                      ("baths", "baths"), ("sqft", "sqft")):
+        val = enriched.get(key)
+        if val is not None and getattr(listing, attr) is None:
+            setattr(listing, attr, to_int(val) if key in ("price", "sqft") else to_float(val))
+            changed = True
+    return changed
+
+
+# --- context / markers / filters -------------------------------------------
+
+@app.context_processor
+def inject_globals():
+    return {
+        "STATUSES": STATUSES,
+        "PRIORITIES": PRIORITIES,
+        "PARKING_TYPES": PARKING_TYPES,
+        "LAUNDRY_TYPES": LAUNDRY_TYPES,
+        "UTILITY_OPTIONS": UTILITY_OPTIONS,
+        "AMENITY_OPTIONS": AMENITY_OPTIONS,
+        "settings": get_settings(),
+        "review_count": Listing.query.filter(Listing.needs_review.is_(True)).count(),
+        "listing_count": Listing.query.count(),
+        "auth_enabled": bool(PASSWORD),
+    }
+
+
+def _get_listing(id):
+    return db.session.get(Listing, id)
+
+
+def _markers():
+    out = []
+    for l in Listing.query.all():
+        if l.latitude is not None and l.longitude is not None:
+            out.append({
+                "id": l.id,
+                "lat": l.latitude,
+                "lng": l.longitude,
+                "name": l.name or l.address,
+                "address": l.address,
+                "price": l.price,
+                "beds": l.beds,
+                "baths": l.baths,
+                "sqft": l.sqft,
+                "status": l.status,
+                "needs_review": l.needs_review,
+            })
+    return out
+
+
+@app.template_filter("money")
+def _money(v):
+    return "—" if v is None else f"${int(v):,}"
+
+
+@app.template_filter("num")
+def _num(v):
+    return "—" if v is None else str(v)
+
+
+@app.template_filter("fnum")
+def _fnum(v):
+    if v is None:
+        return "—"
+    return f"{float(v):g}"
+
+
 # --- pages -----------------------------------------------------------------
 
 @app.route("/")
 def index():
-    return render_template("index.html", auth_enabled=bool(PASSWORD), ephemeral=EPHEMERAL)
+    listings = build_query(request.args).all()
+    return render_template("index.html", listings=listings, args=request.args)
+
+
+@app.route("/map")
+def map_view():
+    return render_template("map.html", markers=_markers())
+
+
+@app.route("/hybrid")
+def hybrid_view():
+    return render_template("hybrid.html", markers=_markers(),
+                           listings=build_query(request.args).all())
+
+
+@app.route("/listing/<int:id>")
+def listing_detail(id):
+    l = _get_listing(id)
+    if l is None:
+        return ("Listing not found", 404)
+    activity = (ActivityLog.query.filter_by(listing_id=id)
+                .order_by(ActivityLog.timestamp.desc()).all())
+    return render_template("listing.html", l=l, activity=activity)
+
+
+@app.route("/review")
+def review_view():
+    listings = (Listing.query.filter(Listing.needs_review.is_(True))
+                .order_by(Listing.created_at.desc()).all())
+    return render_template("review.html", listings=listings)
+
+
+@app.route("/compare")
+def compare_view():
+    ids = (request.args.get("ids") or "").split(",")
+    listings = []
+    for i in ids:
+        i = i.strip()
+        if i.isdigit():
+            l = _get_listing(int(i))
+            if l:
+                listings.append(l)
+    return render_template("compare.html", listings=listings)
+
+
+@app.route("/dashboard")
+def dashboard_view():
+    listings = Listing.query.all()
+    total = len(listings)
+    by_status = {s: 0 for s in STATUSES}
+    for l in listings:
+        by_status[l.status] = by_status.get(l.status, 0) + 1
+    prices = [l.price for l in listings if l.price]
+    avg_price = int(sum(prices) / len(prices)) if prices else None
+    min_price = min(prices) if prices else None
+    max_price = max(prices) if prices else None
+    geocoded = sum(1 for l in listings if l.latitude is not None)
+    needs_review = sum(1 for l in listings if l.needs_review)
+    return render_template(
+        "dashboard.html", total=total, by_status=by_status,
+        avg_price=avg_price, min_price=min_price, max_price=max_price,
+        geocoded=geocoded, needs_review=needs_review,
+    )
+
+
+@app.route("/settings")
+def settings_view():
+    return render_template("settings.html")
+
+
+@app.route("/image/<int:id>")
+def image_view(id):
+    l = _get_listing(id)
+    if not l or not l.source_image:
+        return "", 404
+    return Response(l.source_image, mimetype="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.route("/thumb/<int:id>")
+def thumb_view(id):
+    l = _get_listing(id)
+    if l and l.thumbnail:
+        return Response(l.thumbnail, mimetype="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=3600"})
+    if l and l.source_image:
+        return Response(l.source_image, mimetype="image/jpeg")
+    return "", 404
+
+
+@app.route("/export.csv")
+def export_csv():
+    listings = Listing.query.order_by(Listing.created_at.desc()).all()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([
+        "id", "name", "address", "city", "state", "zip", "price", "beds",
+        "baths", "sqft", "zillow_url", "status", "rating", "priority",
+        "favorite", "parking_type", "parking_fee", "laundry", "cats_ok",
+        "dogs_ok", "breed_restrictions", "pet_deposit", "pet_fee", "pet_rent",
+        "utilities", "amenities", "application_fee", "security_deposit",
+        "first_last_month", "move_in_fee", "admin_fee", "holding_fee",
+        "amenity_fee", "neighborhood", "latitude", "longitude", "tour_date",
+        "lease_length", "available_date", "notes", "tags", "needs_review",
+    ])
+    for l in listings:
+        w.writerow([
+            l.id, l.name, l.address, l.city, l.state, l.zip_code, l.price,
+            l.beds, l.baths, l.sqft, l.zillow_url, l.status, l.rating,
+            l.priority, l.favorite, l.parking_type, l.parking_fee, l.laundry,
+            l.cats_ok, l.dogs_ok, l.breed_restrictions, l.pet_deposit, l.pet_fee,
+            l.pet_rent, "|".join(l.utilities_included or []),
+            "|".join(l.amenities or []), l.application_fee, l.security_deposit,
+            l.first_last_month, l.move_in_fee, l.admin_fee, l.holding_fee,
+            l.amenity_fee, l.neighborhood, l.latitude, l.longitude, l.tour_date,
+            l.lease_length, l.available_date, l.notes, "|".join(l.tags or []),
+            l.needs_review,
+        ])
+    return Response(
+        buf.getvalue(), mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=listings.csv"},
+    )
+
+
+# --- actions ----------------------------------------------------------------
+
+@app.route("/listing/<int:id>", methods=["POST"])
+def listing_save(id):
+    l = _get_listing(id)
+    if l is None:
+        return ("Listing not found", 404)
+    f = request.form
+    l.name = f.get("name", "").strip()
+    l.address = f.get("address", "").strip()
+    l.address_normalized = normalize_address(l.address)
+    l.city = f.get("city", "").strip()
+    l.state = f.get("state", "").strip().upper()
+    l.zip_code = f.get("zip_code", "").strip()
+    l.price = to_int(f.get("price"))
+    l.beds = to_float(f.get("beds"))
+    l.baths = to_float(f.get("baths"))
+    l.sqft = to_int(f.get("sqft"))
+    l.zillow_url = f.get("zillow_url", "").strip()
+    l.status = f.get("status", "watchlist")
+    r = to_int(f.get("rating"))
+    l.rating = r if r and 1 <= r <= 5 else None
+    l.priority = f.get("priority", "medium")
+    l.favorite = f.get("favorite") == "on"
+    l.parking_type = f.get("parking_type", "")
+    l.parking_fee = to_int(f.get("parking_fee"), 0) or 0
+    l.laundry = f.get("laundry", "")
+    l.cats_ok = f.get("cats_ok") == "on"
+    l.dogs_ok = f.get("dogs_ok") == "on"
+    l.breed_restrictions = f.get("breed_restrictions", "").strip()
+    l.pet_deposit = to_int(f.get("pet_deposit"), 0) or 0
+    l.pet_fee = to_int(f.get("pet_fee"), 0) or 0
+    l.pet_rent = to_int(f.get("pet_rent"), 0) or 0
+    l.utilities_included = f.getlist("utilities_included")
+    l.amenities = f.getlist("amenities")
+    l.application_fee = to_int(f.get("application_fee"), 0) or 0
+    l.security_deposit = to_int(f.get("security_deposit"), 0) or 0
+    l.first_last_month = f.get("first_last_month", "").strip()
+    l.move_in_fee = to_int(f.get("move_in_fee"), 0) or 0
+    l.admin_fee = to_int(f.get("admin_fee"), 0) or 0
+    l.holding_fee = to_int(f.get("holding_fee"), 0) or 0
+    l.amenity_fee = to_int(f.get("amenity_fee"), 0) or 0
+    l.contact_name = f.get("contact_name", "").strip()
+    l.contact_phone = f.get("contact_phone", "").strip()
+    l.contact_email = f.get("contact_email", "").strip()
+    l.contact_website = f.get("contact_website", "").strip()
+    l.tour_date = f.get("tour_date", "").strip()
+    l.lease_length = f.get("lease_length", "").strip()
+    l.available_date = f.get("available_date", "").strip()
+    l.notes = f.get("notes", "").strip()
+    l.tags = [t.strip() for t in f.get("tags", "").split(",") if t.strip()]
+    l.review_reason = _review_reason(l)
+    l.needs_review = bool(l.review_reason)
+    db.session.commit()
+    flash("Listing saved.", "success")
+    return redirect(url_for("listing_detail", id=id))
+
+
+@app.route("/listing/<int:id>/refetch", methods=["POST"])
+def listing_refetch(id):
+    l = _get_listing(id)
+    if l is None:
+        return ("Listing not found", 404)
+    _geocode_and_enrich(l)
+    l.review_reason = _review_reason(l)
+    l.needs_review = bool(l.review_reason)
+    db.session.commit()
+    flash("Re-fetched data.", "success")
+    return redirect(url_for("listing_detail", id=id))
+
+
+@app.route("/listing/<int:id>/delete", methods=["POST"])
+def listing_delete(id):
+    l = _get_listing(id)
+    if l:
+        db.session.delete(l)
+        db.session.commit()
+        flash("Listing deleted.", "success")
+    return redirect(url_for("index"))
+
+
+@app.route("/listing/<int:id>/note", methods=["POST"])
+def listing_note(id):
+    l = _get_listing(id)
+    if l is None:
+        return ("Listing not found", 404)
+    text = (request.form.get("text") or "").strip()
+    if text:
+        db.session.add(ActivityLog(listing_id=l.id, text=text))
+        db.session.commit()
+    return redirect(url_for("listing_detail", id=id))
+
+
+@app.route("/add", methods=["POST"])
+def add_listing():
+    f = request.form
+    name = f.get("name", "").strip()
+    address = f.get("address", "").strip()
+    if not address:
+        flash("Address is required.", "error")
+        return redirect(url_for("index"))
+    city, state = _city_state(address)
+    l = Listing(name=name, address=address, address_normalized=normalize_address(address),
+                city=city, state=state, status="watchlist")
+    db.session.add(l)
+    db.session.commit()
+    db.session.add(ActivityLog(listing_id=l.id, text="Added manually"))
+    db.session.commit()
+    _geocode_and_enrich(l)
+    l.review_reason = _review_reason(l)
+    l.needs_review = bool(l.review_reason)
+    db.session.commit()
+    flash("Listing added.", "success")
+    return redirect(url_for("listing_detail", id=l.id))
+
+
+@app.route("/settings", methods=["POST"])
+def settings_save():
+    f = request.form
+    for key in DEFAULT_SETTINGS:
+        if key in f:
+            set_setting(key, f.get(key, "").strip())
+    flash("Settings saved.", "success")
+    return redirect(url_for("settings_view"))
+
+
+@app.route("/api/refetch", methods=["POST"])
+def api_refetch():
+    rows = Listing.query.filter(Listing.needs_review.is_(True)).all()
+    for l in rows:
+        _geocode_and_enrich(l)
+        l.review_reason = _review_reason(l)
+        l.needs_review = bool(l.review_reason)
+    db.session.commit()
+    return jsonify(ok=True, updated=len(rows))
+
+
+# --- phone upload (client-side OCR) ----------------------------------------
+
+def _decode_b64(value):
+    if not value:
+        return None
+    if isinstance(value, str):
+        if value.startswith("data:"):
+            value = value.split(",", 1)[1]
+        try:
+            return base64.b64decode(value)
+        except Exception:
+            return None
+    return None
 
 
 @app.route("/upload")
 def upload_view():
-    return render_template("upload.html", auth_enabled=bool(PASSWORD))
-
-
-@app.route("/listing/<int:id>")
-def detail_view(id):
-    listing = db.session.get(Listing, id)
-    if not listing:
-        return "Not found", 404
-    return render_template(
-        "detail.html",
-        listing=listing,
-        statuses=STATUSES,
-        priorities=PRIORITIES,
-        auth_enabled=bool(PASSWORD),
-    )
-
-
-# --- API -------------------------------------------------------------------
-
-@app.route("/api/listings", methods=["GET"])
-def api_listings():
-    q = (request.args.get("q") or "").strip()
-    status = (request.args.get("status") or "").strip()
-    review = request.args.get("review", "")
-    min_price = _int(request.args.get("min_price"))
-    max_price = _int(request.args.get("max_price"))
-    min_beds = _float(request.args.get("min_beds"))
-    min_sqft = _int(request.args.get("min_sqft"))
-
-    query = Listing.query
-    if q:
-        like = f"%{q}%"
-        query = query.filter(or_(
-            Listing.address.ilike(like),
-            Listing.name.ilike(like),
-        ))
-    if status:
-        query = query.filter(Listing.status == status)
-    if review == "1":
-        query = query.filter(Listing.needs_review.is_(True))
-    if min_price is not None:
-        query = query.filter(Listing.price >= min_price)
-    if max_price is not None:
-        query = query.filter(Listing.price <= max_price)
-    if min_beds is not None:
-        query = query.filter(Listing.beds >= min_beds)
-    if min_sqft is not None:
-        query = query.filter(Listing.sqft >= min_sqft)
-
-    rows = query.order_by(Listing.created_at.desc(), Listing.id.desc()).all()
-    return jsonify([r.to_dict() for r in rows])
-
-
-@app.route("/api/listings/<int:id>", methods=["GET"])
-def api_listing(id):
-    listing = db.session.get(Listing, id)
-    if not listing:
-        return jsonify(ok=False, error="not found"), 404
-    return jsonify(listing.to_dict())
+    return render_template("upload.html")
 
 
 @app.route("/api/listings", methods=["POST"])
@@ -279,20 +640,21 @@ def api_create_listing():
         address_normalized=norm,
         city=city,
         state=state,
-        price=_int(price),
-        beds=_float(beds),
-        baths=_float(baths),
-        sqft=_int(sqft),
+        price=to_int(price),
+        beds=to_float(beds),
+        baths=to_float(baths),
+        sqft=to_int(sqft),
         zillow_url=zillow_url,
         source_image=_decode_b64(data.get("image_b64")),
-        thumb_image=_decode_b64(data.get("thumb_b64")),
+        thumbnail=_decode_b64(data.get("thumb_b64")),
         latitude=geo["lat"] if geo else None,
         longitude=geo["lng"] if geo else None,
         neighborhood=geo["neighborhood"] if geo else "",
-        needs_review=bool(not address or (address and not geo)),
-        review_reason=_review_reason(address, geo),
     )
     db.session.add(listing)
+    db.session.commit()
+    listing.review_reason = _review_reason(listing)
+    listing.needs_review = bool(listing.review_reason)
     db.session.commit()
     return jsonify({
         "status": "added",
@@ -300,117 +662,3 @@ def api_create_listing():
         "name": listing.name,
         "address": listing.address,
     })
-
-
-@app.route("/api/listings/<int:id>", methods=["PATCH"])
-def api_update_listing(id):
-    listing = db.session.get(Listing, id)
-    if not listing:
-        return jsonify(ok=False, error="not found"), 404
-    data = request.get_json(silent=True) or {}
-
-    for key in ("name", "address", "city", "state", "zip_code", "zillow_url",
-                "notes", "status", "priority", "neighborhood", "review_reason"):
-        if key in data:
-            value = data[key]
-            setattr(listing, key, value if not isinstance(value, str) else (value or ""))
-    for key in ("price", "sqft", "rating"):
-        if key in data:
-            setattr(listing, key, _int(data[key]))
-    for key in ("beds", "baths"):
-        if key in data:
-            setattr(listing, key, _float(data[key]))
-    if "favorite" in data:
-        listing.favorite = bool(data["favorite"])
-    if "needs_review" in data:
-        listing.needs_review = bool(data["needs_review"])
-
-    if "address" in data and listing.address:
-        listing.address_normalized = normalize_address(listing.address)
-        geo = geocode.geocode(listing.address)
-        if geo:
-            listing.latitude = geo["lat"]
-            listing.longitude = geo["lng"]
-            listing.neighborhood = geo["neighborhood"]
-
-    db.session.commit()
-    return jsonify(ok=True, listing=listing.to_dict())
-
-
-@app.route("/api/listings/<int:id>", methods=["DELETE"])
-def api_delete_listing(id):
-    listing = db.session.get(Listing, id)
-    if listing:
-        db.session.delete(listing)
-        db.session.commit()
-    return jsonify(ok=True)
-
-
-@app.route("/api/refetch", methods=["POST"])
-def api_refetch():
-    """Re-geocode every listing missing coordinates and refresh review flags."""
-    rows = Listing.query.all()
-    updated = 0
-    for listing in rows:
-        if listing.address and not (listing.latitude and listing.longitude):
-            geo = geocode.geocode(listing.address)
-            if geo:
-                listing.latitude = geo["lat"]
-                listing.longitude = geo["lng"]
-                listing.neighborhood = geo.get("neighborhood") or listing.neighborhood
-                updated += 1
-        has_coords = bool(listing.latitude and listing.longitude)
-        reason = _review_reason(listing.address, has_coords)
-        listing.review_reason = reason
-        listing.needs_review = bool(reason)
-    db.session.commit()
-    return jsonify(ok=True, updated=updated, total=len(rows))
-
-
-@app.route("/api/export")
-def api_export():
-    rows = Listing.query.order_by(Listing.created_at.desc()).all()
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow([
-        "id", "name", "address", "city", "state", "zip", "price", "beds",
-        "baths", "sqft", "url", "lat", "lng", "neighborhood", "status",
-        "rating", "priority", "favorite", "notes", "needs_review",
-    ])
-    for r in rows:
-        writer.writerow([
-            r.id, r.name, r.address, r.city, r.state, r.zip_code, r.price,
-            r.beds, r.baths, r.sqft, r.zillow_url, r.latitude, r.longitude,
-            r.neighborhood, r.status, r.rating, r.priority, r.favorite,
-            r.notes, r.needs_review,
-        ])
-    return Response(
-        out.getvalue(),
-        mimetype="text/csv",
-        headers={"Content-Disposition": "attachment; filename=listings.csv"},
-    )
-
-
-@app.route("/image/<int:id>")
-def image_view(id):
-    listing = db.session.get(Listing, id)
-    if not listing or not listing.source_image:
-        return "", 404
-    return Response(listing.source_image, mimetype="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=3600"})
-
-
-@app.route("/thumb/<int:id>")
-def thumb_view(id):
-    listing = db.session.get(Listing, id)
-    if listing and listing.thumb_image:
-        return Response(listing.thumb_image, mimetype="image/jpeg",
-                        headers={"Cache-Control": "public, max-age=3600"})
-    if listing and listing.source_image:
-        return Response(listing.source_image, mimetype="image/jpeg")
-    return "", 404
-
-
-@app.route("/favicon.ico")
-def favicon():
-    return "", 204

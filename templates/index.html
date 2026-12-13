@@ -1,61 +1,134 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Apartment Tracker</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
-<body>
-  <nav>
-    <div class="nav-inner">
-      <a class="brand" href="/">🏢 Apartment Tracker</a>
-      <div class="nav-links">
-        <a href="/upload">📷 Upload</a>
-        <a href="/api/export">⬇️ Export CSV</a>
-        {% if auth_enabled %}<a href="/logout">Log out</a>{% endif %}
+{% extends "base.html" %}
+{% block content %}
+<div class="space-between mb">
+  <h1>My Apartments <span class="muted small">({{ listing_count }} total)</span></h1>
+  <div class="flex">
+    <a class="btn secondary" href="{{ url_for('export_csv') }}">⬇ Export CSV</a>
+  </div>
+</div>
+
+<div class="toolbar">
+  <form method="get" action="{{ url_for('index') }}">
+    <div class="field">
+      <label>Search</label>
+      <input type="text" name="q" value="{{ args.get('q','') }}" placeholder="address, name, notes…">
+    </div>
+    <div class="field">
+      <label>Status</label>
+      <select name="status">
+        <option value="all">All</option>
+        {% for s in STATUSES %}
+          <option value="{{ s }}" {% if args.get('status')==s %}selected{% endif %}>{{ s.replace('_',' ')|title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>Min beds</label>
+      <input type="number" name="min_beds" value="{{ args.get('min_beds', settings.get('min_beds','')) }}" min="0" step="0.5" style="width:84px">
+    </div>
+    <div class="field">
+      <label>Parking</label>
+      <select name="parking">
+        <option value="">Any</option>
+        {% for p in PARKING_TYPES if p %}
+          <option value="{{ p }}" {% if args.get('parking')==p %}selected{% endif %}>{{ p.replace('_',' ')|title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>Min $</label>
+      <input type="number" name="min_price" value="{{ args.get('min_price', settings.get('min_rent','')) }}" style="width:84px">
+    </div>
+    <div class="field">
+      <label>Max $</label>
+      <input type="number" name="max_price" value="{{ args.get('max_price', settings.get('max_rent','')) }}" style="width:84px">
+    </div>
+    <div class="field">
+      <label>Min ft²</label>
+      <input type="number" name="min_sqft" value="{{ args.get('min_sqft', settings.get('min_sqft','')) }}" min="0" style="width:84px">
+    </div>
+    <div class="field">
+      <label>Sort</label>
+      <select name="sort">
+        {% for k, v in [('created','Newest'),('price','Price'),('sqft','Sqft'),('beds','Beds'),('rating','Rating'),('tour','Tour date')] %}
+          <option value="{{ k }}" {% if args.get('sort','created')==k %}selected{% endif %}>{{ v }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>Order</label>
+      <select name="order">
+        <option value="desc" {% if args.get('order')=='desc' %}selected{% endif %}>↓</option>
+        <option value="asc" {% if args.get('order')=='asc' %}selected{% endif %}>↑</option>
+      </select>
+    </div>
+    <label class="check"><input type="checkbox" name="needs_review" value="1" {% if args.get('needs_review')=='1' %}checked{% endif %}> Needs review</label>
+    <label class="check"><input type="checkbox" name="favorite" value="1" {% if args.get('favorite')=='1' %}checked{% endif %}> Favorites</label>
+    <label class="check"><input type="checkbox" name="pets" value="1" {% if args.get('pets')=='1' %}checked{% endif %}> Pets OK</label>
+    <button class="btn" type="submit">Filter</button>
+    <a class="btn secondary" href="{{ url_for('index') }}">Clear</a>
+  </form>
+</div>
+
+<div class="toolbar">
+  <form method="post" action="{{ url_for('add_listing') }}" class="flex" style="align-items:flex-end">
+    <div class="field" style="flex:1; margin:0"><label>Apartment name</label><input type="text" name="name" style="width:100%"></div>
+    <div class="field" style="flex:2; margin:0"><label>Address</label><input type="text" name="address" style="width:100%" placeholder="1234 NE Alberta St, Portland, OR"></div>
+    <button class="btn green" type="submit">＋ Add listing</button>
+  </form>
+</div>
+
+<div class="space-between mb">
+  <div class="flex">
+    <label class="check small"><input type="checkbox" id="select-all"> Select all</label>
+    <button class="btn secondary small" id="compare-btn">Compare selected</button>
+  </div>
+  <span class="muted small">{{ listings|length }} shown</span>
+</div>
+
+<div class="grid">
+  {% for l in listings %}
+  <div class="card listing-card">
+    <a href="{{ url_for('listing_detail', id=l.id) }}">
+      <div class="thumb" style="{% if l.thumbnail %}background-image:url('{{ url_for('thumb_view', id=l.id) }}'){% endif %}">
+        {% if not l.thumbnail %}<div class="noimg">🏢</div>{% endif %}
+      </div>
+    </a>
+    <div class="body">
+      <div class="row">
+        <span class="status-badge {{ l.status }}">{{ l.status.replace('_',' ')|title }}</span>
+        {% if l.favorite %}<span class="pill fav">★</span>{% endif %}
+        {% if l.needs_review %}<span class="pill review">needs review</span>{% endif %}
+      </div>
+      <h3><a href="{{ url_for('listing_detail', id=l.id) }}">{{ l.name or l.address or ('Listing #' ~ l.id) }}</a></h3>
+      <div class="address">{{ l.address }}{% if l.neighborhood %}, {{ l.neighborhood }}{% endif %}</div>
+      <div class="price">{{ l.price|money }}{% if l.price %}<span class="muted small"> /mo</span>{% endif %}</div>
+      <div class="specs">{{ l.beds|fnum }} bd · {{ l.baths|fnum }} ba · {{ l.sqft|num }} sqft</div>
+      {% if l.parking_type %}<div class="specs">🅿️ {{ l.parking_type.replace('_',' ')|title }}</div>{% endif %}
+      {% if l.cats_ok or l.dogs_ok %}<div class="specs">🐾 pets ok</div>{% endif %}
+      {% if l.rating %}<div class="stars">{{ "★" * l.rating }}{{ "☆" * (5 - l.rating) }}</div>{% endif %}
+      <div class="foot">
+        <label class="check small"><input type="checkbox" class="compare-check" value="{{ l.id }}"> compare</label>
+        {% if l.zillow_url %}<a class="btn secondary small" href="{{ l.zillow_url }}" target="_blank" rel="noopener">Zillow ↗</a>{% endif %}
+        <a class="btn small" href="{{ url_for('listing_detail', id=l.id) }}">Open</a>
       </div>
     </div>
-  </nav>
+  </div>
+  {% else %}
+  <div class="card" style="grid-column:1/-1; text-align:center; padding:40px">
+    <div style="font-size:40px">🏙️</div>
+    <p class="muted">No listings yet.</p>
+    <p class="small muted">Drop screenshots into the inbox folder (see Settings) or add one by address above.</p>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}
 
-  <main>
-    {% if ephemeral %}
-    <div class="card" style="border-color: var(--warn); margin-bottom: 14px;">
-      <p class="muted" style="margin:0;">⚠️ Temporary storage — add the free Postgres
-        database in Vercel (<b>Storage → Postgres</b>) so your listings are saved permanently.</p>
-    </div>
-    {% endif %}
+{% block scripts %}
+<script>
+document.getElementById('select-all').addEventListener('change', function (e) {
+  document.querySelectorAll('.compare-check').forEach(function (c) { c.checked = e.target.checked; });
+});
+</script>
+{% endblock %}
 
-    <div class="toolbar card">
-      <input type="text" id="q" placeholder="Search address or name…" class="grow">
-      <select id="status">
-        <option value="">All statuses</option>
-        <option>watchlist</option>
-        <option>interested</option>
-        <option>tour_scheduled</option>
-        <option>toured</option>
-        <option>applied</option>
-        <option>offer</option>
-        <option>leased</option>
-        <option>rejected</option>
-        <option>archived</option>
-      </select>
-      <input type="number" id="min_price" placeholder="Min rent" min="0" style="width:96px">
-      <input type="number" id="max_price" placeholder="Max rent" min="0" style="width:96px">
-      <input type="number" id="min_beds" placeholder="Min beds" min="0" step="0.5" style="width:96px">
-      <input type="number" id="min_sqft" placeholder="Min ft²" min="0" style="width:96px">
-      <label class="small"><input type="checkbox" id="review"> Needs review</label>
-      <button class="btn secondary" id="refetch" type="button">↻ Re-fetch</button>
-    </div>
-
-    <div class="layout">
-      <div id="list"><p class="muted">Loading…</p></div>
-      <div id="map"></div>
-    </div>
-  </main>
-
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="{{ url_for('static', filename='app.js') }}"></script>
-</body>
-</html>

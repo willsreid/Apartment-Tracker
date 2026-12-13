@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="mb">Needs Review</h1>
+<p class="muted small mb">These listings couldn't be fully auto-processed. Open each to fix the address or fill in details, then re-fetch.</p>
+<button class="btn green" id="refetch-all" type="button" style="margin-bottom:16px">↻ Re-fetch all</button>
+<div class="grid">
+  {% for l in listings %}
+  <div class="card listing-card">
+    <div class="body">
+      <div class="row"><span class="pill review">⚠ {{ l.review_reason or 'needs review' }}</span></div>
+      <h3><a href="{{ url_for('listing_detail', id=l.id) }}">{{ l.name or l.address or ('Listing #' ~ l.id) }}</a></h3>
+      <div class="address">{{ l.address or '(no address)' }}</div>
+      {% if l.source_image %}
+        <a href="{{ url_for('listing_detail', id=l.id) }}">
+          <img src="{{ url_for('image_view', id=l.id) }}" style="max-height:160px; border-radius:8px; width:100%; object-fit:cover;">
+        </a>
+      {% endif %}
+      <div class="foot">
+        <a class="btn small" href="{{ url_for('listing_detail', id=l.id) }}">Review →</a>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="card" style="grid-column:1/-1; text-align:center; padding:40px"><p class="muted">Nothing needs review. 🎉</p></div>
+  {% endfor %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('refetch-all').addEventListener('click', function () {
+  var btn = this;
+  btn.disabled = true;
+  btn.textContent = '↻ Re-fetching…';
+  fetch("{{ url_for('api_refetch') }}", { method: 'POST' })
+    .then(function () { window.location.reload(); })
+    .catch(function () { window.location.reload(); });
+});
+</script>
+{% endblock %}
