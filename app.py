@@ -174,6 +174,14 @@ def _city_state(address):
     return "", ""
 
 
+def _zillow_link(address):
+    """A working Zillow search link for an address (instant fallback)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
+    if slug:
+        return f"https://www.zillow.com/homes/{slug}_rb/"
+    return ""
+
+
 SORT_MAP = {
     "created": Listing.created_at,
     "price": Listing.price,
@@ -251,8 +259,11 @@ def _geocode_and_enrich(listing):
         enriched = enrich.enrich(listing.name, listing.address) or {}
     except Exception:
         enriched = {}
-    if enriched.get("zillow_url") and not listing.zillow_url:
+    if enriched.get("zillow_url"):
         listing.zillow_url = enriched["zillow_url"]
+        changed = True
+    elif listing.address and not listing.zillow_url:
+        listing.zillow_url = _zillow_link(listing.address)
         changed = True
     for key, attr in (("price", "price"), ("beds", "beds"),
                       ("baths", "baths"), ("sqft", "sqft")):
@@ -621,6 +632,8 @@ def api_create_listing():
     baths = data.get("baths") if data.get("baths") is not None else fields.get("baths")
     sqft = data.get("sqft") if data.get("sqft") is not None else fields.get("sqft")
     zillow_url = (data.get("zillow_url") or fields.get("zillow_url") or "").strip()
+    if not zillow_url and address:
+        zillow_url = _zillow_link(address)
 
     norm = normalize_address(address)
     if norm:
