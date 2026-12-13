@@ -5,3 +5,4 @@ data.db
 .vercel
 node_modules/
 .DS_Store
+.env*
