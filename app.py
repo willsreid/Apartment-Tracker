@@ -604,7 +604,8 @@ def _decode_b64(value):
 
 @app.route("/upload")
 def upload_view():
-    return render_template("upload.html")
+    return render_template("upload.html",
+                           upload_url=url_for("upload_view", _external=True))
 
 
 @app.route("/api/listings", methods=["POST"])

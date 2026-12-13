@@ -6,6 +6,7 @@
   <title>Upload screenshots · Apartment Tracker</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
   <script src="{{ url_for('static', filename='upload.js') }}" defer></script>
 </head>
 <body>
@@ -36,6 +37,31 @@
     <div class="progress"><div id="bar"></div></div>
     <div id="status" class="muted small"></div>
     <div id="results"></div>
+
+    <div class="card" id="qr-card" style="margin-top:16px;">
+      <h2>Open on your phone</h2>
+      <p class="small muted">Scan this with your iPhone camera to open the uploader on your phone.</p>
+      <p><a href="{{ upload_url }}">{{ upload_url }}</a></p>
+      <div id="qr"></div>
+    </div>
   </main>
+
+  <script>
+  (function () {
+    var el = document.getElementById('qr');
+    if (!el) return;
+    var url = {{ upload_url|tojson }};
+    var tries = 0;
+    var timer = setInterval(function () {
+      if (window.QRCode) {
+        clearInterval(timer);
+        new QRCode(el, { text: url, width: 180, height: 180 });
+      } else if (++tries >= 30) {
+        clearInterval(timer);
+        el.style.display = 'none';
+      }
+    }, 250);
+  })();
+  </script>
 </body>
 </html>
