@@ -65,9 +65,17 @@
     var q = (document.getElementById('q').value || '').trim();
     var status = document.getElementById('status').value;
     var review = document.getElementById('review').checked;
+    var minPrice = (document.getElementById('min_price').value || '').trim();
+    var maxPrice = (document.getElementById('max_price').value || '').trim();
+    var minBeds = (document.getElementById('min_beds').value || '').trim();
+    var minSqft = (document.getElementById('min_sqft').value || '').trim();
     if (q) params.set('q', q);
     if (status) params.set('status', status);
     if (review) params.set('review', '1');
+    if (minPrice) params.set('min_price', minPrice);
+    if (maxPrice) params.set('max_price', maxPrice);
+    if (minBeds) params.set('min_beds', minBeds);
+    if (minSqft) params.set('min_sqft', minSqft);
 
     fetch('/api/listings?' + params.toString())
       .then(function (r) { return r.json(); })
@@ -98,5 +106,24 @@
     });
     document.getElementById('status').addEventListener('change', load);
     document.getElementById('review').addEventListener('change', load);
+    ['min_price', 'max_price', 'min_beds', 'min_sqft'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(load, 400);
+      });
+    });
+    document.getElementById('refetch').addEventListener('click', function () {
+      var btn = document.getElementById('refetch');
+      btn.disabled = true;
+      btn.textContent = '↻ Re-fetching…';
+      fetch('/api/refetch', { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .then(function () { load(); })
+        .catch(function () {})
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = '↻ Re-fetch';
+        });
+    });
   });
 })();

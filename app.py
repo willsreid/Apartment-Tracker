@@ -9,6 +9,7 @@ import csv
 import hmac
 import io
 import os
+import re
 from datetime import timedelta
 from urllib.parse import urlsplit
 
@@ -112,6 +113,17 @@ def _review_reason(address, geo):
     return "; ".join(reasons)
 
 
+def _city_state(address):
+    """Pull ('City', 'ST') from the tail of an address like '... , Portland, OR 97217'."""
+    m = re.search(
+        r",\s*([^,\d][^,]*?),\s*([A-Za-z]{2})\b(?:\s+\d{5}(?:-\d{4})?)?\s*$",
+        (address or "").strip(),
+    )
+    if m:
+        return m.group(1).strip(), m.group(2).strip().upper()
+    return "", ""
+
+
 # --- auth ------------------------------------------------------------------
 
 def _safe_next(target):
@@ -197,6 +209,10 @@ def api_listings():
     q = (request.args.get("q") or "").strip()
     status = (request.args.get("status") or "").strip()
     review = request.args.get("review", "")
+    min_price = _int(request.args.get("min_price"))
+    max_price = _int(request.args.get("max_price"))
+    min_beds = _float(request.args.get("min_beds"))
+    min_sqft = _int(request.args.get("min_sqft"))
 
     query = Listing.query
     if q:
@@ -209,6 +225,14 @@ def api_listings():
         query = query.filter(Listing.status == status)
     if review == "1":
         query = query.filter(Listing.needs_review.is_(True))
+    if min_price is not None:
+        query = query.filter(Listing.price >= min_price)
+    if max_price is not None:
+        query = query.filter(Listing.price <= max_price)
+    if min_beds is not None:
+        query = query.filter(Listing.beds >= min_beds)
+    if min_sqft is not None:
+        query = query.filter(Listing.sqft >= min_sqft)
 
     rows = query.order_by(Listing.created_at.desc(), Listing.id.desc()).all()
     return jsonify([r.to_dict() for r in rows])
@@ -247,11 +271,14 @@ def api_create_listing():
                 "address": existing.address,
             })
 
+    city, state = _city_state(address)
     geo = geocode.geocode(address) if address else None
     listing = Listing(
         name=name,
         address=address,
         address_normalized=norm,
+        city=city,
+        state=state,
         price=_int(price),
         beds=_float(beds),
         baths=_float(baths),
@@ -317,6 +344,27 @@ def api_delete_listing(id):
         db.session.delete(listing)
         db.session.commit()
     return jsonify(ok=True)
+
+
+@app.route("/api/refetch", methods=["POST"])
+def api_refetch():
+    """Re-geocode every listing missing coordinates and refresh review flags."""
+    rows = Listing.query.all()
+    updated = 0
+    for listing in rows:
+        if listing.address and not (listing.latitude and listing.longitude):
+            geo = geocode.geocode(listing.address)
+            if geo:
+                listing.latitude = geo["lat"]
+                listing.longitude = geo["lng"]
+                listing.neighborhood = geo.get("neighborhood") or listing.neighborhood
+                updated += 1
+        has_coords = bool(listing.latitude and listing.longitude)
+        reason = _review_reason(listing.address, has_coords)
+        listing.review_reason = reason
+        listing.needs_review = bool(reason)
+    db.session.commit()
+    return jsonify(ok=True, updated=updated, total=len(rows))
 
 
 @app.route("/api/export")

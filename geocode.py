@@ -22,62 +22,50 @@ def _throttle():
     _last_call = time.time()
 
 
-def geocode(address, city="Portland", state="OR"):
-    """Geocode an address. Returns dict(lat, lng, neighborhood, display) or None.
+def geocode(address):
+    """Geocode an address as-is (works for any city/state/country).
 
-    Uses the address as-is when it already contains the city (our extracted
-    addresses end in ", Portland, OR 97217"), otherwise appends city/state.
-    Falls back to a shorter query so a stray suite number rarely blocks it.
+    Returns dict(lat, lng, neighborhood, display) or None.
     """
     if not address:
         return None
-    address = address.strip()
-    if city and city.lower() in address.lower():
-        variants = [address]
-    else:
-        variants = [f"{address}, {city}, {state}", f"{address}, {city}"]
+    query = address.strip()
+    key = query.lower()
+    if key in _cache:
+        return _cache[key] or None
 
-    for query in variants:
-        key = query.lower()
-        if key in _cache:
-            cached = _cache[key]
-            if cached:
-                return cached
-            continue
+    _throttle()
+    params = urllib.parse.urlencode({
+        "q": query,
+        "format": "json",
+        "limit": 1,
+        "addressdetails": 1,
+    })
+    url = "https://nominatim.openstreetmap.org/search?" + params
+    req = urllib.request.Request(url, headers={
+        "User-Agent": Config.GEOCODER_USER_AGENT,
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"[geocode] error for {query!r}: {exc}", flush=True)
+        return None
+    if not data:
+        _cache[key] = None
+        return None
 
-        _throttle()
-        params = urllib.parse.urlencode({
-            "q": query,
-            "format": "json",
-            "limit": 1,
-            "addressdetails": 1,
-        })
-        url = "https://nominatim.openstreetmap.org/search?" + params
-        req = urllib.request.Request(url, headers={
-            "User-Agent": Config.GEOCODER_USER_AGENT,
-            "Accept": "application/json",
-        })
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            print(f"[geocode] error for {query!r}: {exc}", flush=True)
-            continue
-        if not data:
-            _cache[key] = None
-            continue
-
-        raw = data[0].get("address", {})
-        neighborhood = (
-            raw.get("suburb") or raw.get("neighbourhood")
-            or raw.get("quarter") or raw.get("city") or ""
-        )
-        result = {
-            "lat": float(data[0]["lat"]),
-            "lng": float(data[0]["lon"]),
-            "neighborhood": neighborhood,
-            "display": data[0].get("display_name", ""),
-        }
-        _cache[key] = result
-        return result
-    return None
+    raw = data[0].get("address", {})
+    neighborhood = (
+        raw.get("suburb") or raw.get("neighbourhood")
+        or raw.get("quarter") or raw.get("city") or ""
+    )
+    result = {
+        "lat": float(data[0]["lat"]),
+        "lng": float(data[0]["lon"]),
+        "neighborhood": neighborhood,
+        "display": data[0].get("display_name", ""),
+    }
+    _cache[key] = result
+    return result

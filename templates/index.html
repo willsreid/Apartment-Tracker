@@ -41,7 +41,12 @@
         <option>rejected</option>
         <option>archived</option>
       </select>
+      <input type="number" id="min_price" placeholder="Min rent" min="0" style="width:96px">
+      <input type="number" id="max_price" placeholder="Max rent" min="0" style="width:96px">
+      <input type="number" id="min_beds" placeholder="Min beds" min="0" step="0.5" style="width:96px">
+      <input type="number" id="min_sqft" placeholder="Min ft²" min="0" style="width:96px">
       <label class="small"><input type="checkbox" id="review"> Needs review</label>
+      <button class="btn secondary" id="refetch" type="button">↻ Re-fetch</button>
     </div>
 
     <div class="layout">

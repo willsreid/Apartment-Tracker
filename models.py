@@ -22,8 +22,8 @@ class Listing(db.Model):
     name = db.Column(db.String(200), default="")
     address = db.Column(db.String(300), default="")
     address_normalized = db.Column(db.String(300), index=True)
-    city = db.Column(db.String(100), default="Portland")
-    state = db.Column(db.String(2), default="OR")
+    city = db.Column(db.String(100), default="")
+    state = db.Column(db.String(2), default="")
     zip_code = db.Column(db.String(10), default="")
 
     price = db.Column(db.Integer)
