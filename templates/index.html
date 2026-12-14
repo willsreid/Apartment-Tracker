@@ -123,6 +123,9 @@
   </div>
   {% endfor %}
 </div>
+<p class="muted small" style="margin-top:14px">
+  Rents are best-effort from Zillow (a <em>Rent Zestimate</em> when a unit isn't actively listed); price and sqft always come from the same unit. Tap the Zillow link to confirm the exact asking price.
+</p>
 {% endblock %}
 
 {% block scripts %}
@@ -147,8 +150,18 @@ document.getElementById('select-all').addEventListener('change', function (e) {
       btn.textContent = '↻ Re-fetching ' + (done + 1) + '/' + ids.length + '…';
       fetch('/api/listing/' + ids[done] + '/refetch', { method: 'POST' })
         .then(function (r) { return r.json(); })
-        .catch(function () {})
-        .then(function () { done += 1; step(); });
+        .catch(function () { return null; })
+        .then(function (res) {
+          done += 1;
+          var tag = '↻ ' + done + '/' + ids.length;
+          if (res && res.price) {
+            tag += ' → ' + (res.note ? res.note : ('$' + res.price));
+          } else if (res) {
+            tag += ' · no price found';
+          }
+          btn.textContent = tag;
+          step();
+        });
     })();
   });
 })();

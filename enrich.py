@@ -194,6 +194,11 @@ def _parse_zillow_html(html):
         if "sqft" not in data and ms:
             data["sqft"] = int(ms.group(1).replace(",", ""))
 
+    if data.get("price") is not None:
+        mz = re.search(r"\$([\d,]+)\s*Rent Zestimate", text, re.I)
+        if mz and int(mz.group(1).replace(",", "")) == int(data["price"]):
+            data["rent_estimate"] = True
+
     name = _name_from_text(data.get("description") or "") or _name_from_text(desc)
     if name:
         data["name"] = name
@@ -296,6 +301,9 @@ def _parse_jina_text(text):
         val = int(mp.group(1).replace(",", ""))
         if val < 12000:
             data["price"] = val
+            mz = re.search(r"\$([\d,]+)\s*Rent Zestimate", text, re.I)
+            if mz and int(mz.group(1).replace(",", "")) == val:
+                data["rent_estimate"] = True
     return data
 
 
@@ -328,14 +336,59 @@ def _collect_listing(url, deadline):
     return data, final_url
 
 
-def enrich(name, address, budget=30.0):
-    """Given a name and address, return a dict of enriched fields.
+# --- target unit matching ---------------------------------------------------
+# What the renter actually wants: 1 bd / 1 ba, or a 2 bd / 1-2 ba near the
+# $1,500 mark. Studios are never a wanted outcome, and a whole-building entry
+# (3+ beds from public records) is not a single unit.
+STUDIO_MAX_BEDS = 0.5
+TWO_BED_PRICE_CEILING = 1650
 
-    Resolve the address to Zillow listings via autocomplete, then read rent,
-    beds, baths, sqft and the direct URL. Prefers the whole-building entry but
-    falls through to a unit when the building has no rent. Zillow blocks
-    datacenter IPs on detail pages, so the direct fetch falls back to Jina
-    Reader. Best-effort and time-boxed; failures stay blank.
+
+def _is_studio(data):
+    b = data.get("beds")
+    return b is not None and b <= STUDIO_MAX_BEDS
+
+
+def _is_aggregate(data):
+    b = data.get("beds")
+    return b is not None and b >= 3
+
+
+def _target_ok(data):
+    """True when a unit fits the wanted shape (1bd/1ba, or 2bd near $1.5k)."""
+    if not data:
+        return False
+    beds = data.get("beds")
+    baths = data.get("baths")
+    price = data.get("price")
+    if beds is None:
+        return False
+    if beds == 1 and (baths is None or 1 <= baths <= 2):
+        return True
+    if beds == 2 and (baths is None or 1 <= baths <= 2):
+        return price is None or price <= TWO_BED_PRICE_CEILING
+    return False
+
+
+def _fmt(x):
+    if x is None:
+        return "?"
+    return str(int(x)) if float(x).is_integer() else str(x)
+
+
+def enrich(name, address, budget=30.0):
+    """Resolve an address to a Zillow unit and its rent/beds/baths/sqft + link.
+
+    Autocomplete can return the whole building plus individual units. We read
+    the building entry first (its Rent Zestimate is the most representative),
+    then fall through to units until we find one that matches what the renter
+    wants: 1 bd / 1 ba, or a 2 bd / 1-2 ba near $1,500. Studios are skipped,
+    and a whole-building record (3+ beds) is never used as the quoted unit.
+
+    Price and sqft always come from the same unit page so a rent is only shown
+    when it is backed by real square footage. Zillow 403s datacenter IPs on
+    detail pages, so the direct fetch falls back to Jina Reader. Best-effort
+    and time-boxed; whatever cannot be found stays blank.
     """
     result = {}
     if not address:
@@ -347,21 +400,67 @@ def enrich(name, address, budget=30.0):
     if not ranked:
         return result
 
-    best = None  # (data, url) — first candidate that carries a price
-    for zpid, _display in ranked[:3]:
+    fetched = []
+    building = None
+    for zpid, display in ranked[:3]:
         if time.time() > deadline - 2:
             break
         data, url = _collect_listing(_zpid_url(zpid), deadline)
-        if best is None:
-            best = (data, url)
-        if data.get("price") is not None:
-            best = (data, url)
+        entry = {"display": display, "data": data or {}, "url": url,
+                 "building": "#" not in display}
+        fetched.append(entry)
+        if entry["building"] and building is None:
+            building = entry
+        # Stop at the first priced, wanted unit (building entry is tried first).
+        if _target_ok(entry["data"]) and entry["data"].get("price") is not None:
             break
 
-    data, url = best
-    result["zillow_url"] = _clean_url(url)
+    if not fetched:
+        return result
+
+    def priced(f):
+        return f["data"].get("price") is not None
+
+    chosen = None
+    # 1) building entry that matches the target (most representative estimate)
+    if building and priced(building) and _target_ok(building["data"]):
+        chosen = building
+    # 2) first unit that matches the target
+    if chosen is None:
+        chosen = next((f for f in fetched if priced(f) and _target_ok(f["data"])), None)
+    # 3) first real, non-studio, non-aggregate unit with a price
+    if chosen is None:
+        chosen = next((f for f in fetched if priced(f)
+                       and not _is_studio(f["data"]) and not _is_aggregate(f["data"])), None)
+    # 4) anything with a price
+    if chosen is None:
+        chosen = next((f for f in fetched if priced(f)), None)
+    # 5) at least a working link
+    if chosen is None:
+        chosen = fetched[0]
+
+    data = chosen["data"]
+    result["zillow_url"] = _clean_url(chosen["url"])
     for key in ("beds", "baths", "sqft", "price", "name"):
         if data.get(key) is not None:
             result[key] = data[key]
+
+    if data.get("rent_estimate") and data.get("price") is not None:
+        result["rent_estimate"] = True
+
+    # Spread across the wanted units we happened to see (informative only).
+    prices = sorted({int(f["data"]["price"]) for f in fetched
+                     if f["data"].get("price") is not None and _target_ok(f["data"])})
+    if len(prices) >= 2:
+        result["price_low"], result["price_high"] = prices[0], prices[-1]
+
+    beds, baths = data.get("beds"), data.get("baths")
+    if beds is not None:
+        note = f"{_fmt(beds)} bd · {_fmt(baths)} ba"
+        if len(prices) >= 2:
+            note += f" · units ${prices[0]:,}–${prices[-1]:,}"
+        if result.get("rent_estimate"):
+            note += " (Zillow est.)"
+        result["unit_note"] = note
     return result
 

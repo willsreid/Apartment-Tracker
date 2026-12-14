@@ -255,8 +255,15 @@ def _review_reason(listing):
     return "; ".join(reasons)
 
 
-def _geocode_and_enrich(listing):
-    """Fill geocode + best-effort Zillow data. Returns True if anything changed."""
+def _geocode_and_enrich(listing, budget=30.0, refresh=False, meta=None):
+    """Fill geocode + best-effort Zillow data. Returns True if anything changed.
+
+    When ``refresh`` is True, auto-filled fields are overwritten with freshly
+    resolved values (used by the explicit "Refresh details" action); otherwise
+    only blank fields are filled so manual edits are never clobbered on upload.
+    ``meta`` (a dict), if given, is filled with extra info (unit note, range,
+    estimate flag) for callers that want to report what was found.
+    """
     changed = False
     if listing.address and not (listing.latitude and listing.longitude):
         geo = geocode.geocode(listing.address)
@@ -274,9 +281,11 @@ def _geocode_and_enrich(listing):
             changed = True
 
     try:
-        enriched = enrich.enrich(listing.name, listing.address, budget=25) or {}
+        enriched = enrich.enrich(listing.name, listing.address, budget=budget) or {}
     except Exception:
         enriched = {}
+    if meta is not None:
+        meta.update(enriched)
 
     if enriched.get("zillow_url"):
         if listing.zillow_url != enriched["zillow_url"]:
@@ -295,7 +304,7 @@ def _geocode_and_enrich(listing):
     for key, attr in (("price", "price"), ("beds", "beds"),
                       ("baths", "baths"), ("sqft", "sqft")):
         val = enriched.get(key)
-        if val is not None and getattr(listing, attr) is None:
+        if val is not None and (refresh or getattr(listing, attr) is None):
             setattr(listing, attr, to_int(val) if key in ("price", "sqft") else to_float(val))
             changed = True
     return changed
@@ -551,7 +560,7 @@ def listing_refetch(id):
     l = _get_listing(id)
     if l is None:
         return ("Listing not found", 404)
-    _geocode_and_enrich(l)
+    _geocode_and_enrich(l, budget=45, refresh=True)
     l.review_reason = _review_reason(l)
     l.needs_review = bool(l.review_reason)
     db.session.commit()
@@ -618,7 +627,7 @@ def settings_save():
 def api_refetch():
     rows = Listing.query.filter(Listing.needs_review.is_(True)).all()
     for l in rows:
-        _geocode_and_enrich(l)
+        _geocode_and_enrich(l, budget=45, refresh=True)
         l.review_reason = _review_reason(l)
         l.needs_review = bool(l.review_reason)
     db.session.commit()
@@ -631,13 +640,18 @@ def api_listing_refetch(id):
     l = _get_listing(id)
     if l is None:
         return jsonify(ok=False, error="not found"), 404
-    _geocode_and_enrich(l)
+    meta = {}
+    _geocode_and_enrich(l, budget=45, refresh=True, meta=meta)
     l.review_reason = _review_reason(l)
     l.needs_review = bool(l.review_reason)
     db.session.commit()
     return jsonify(
         ok=True, id=l.id, name=l.name, price=l.price, beds=l.beds,
         baths=l.baths, sqft=l.sqft, zillow_url=l.zillow_url,
+        note=meta.get("unit_note"),
+        price_low=meta.get("price_low"),
+        price_high=meta.get("price_high"),
+        rent_estimate=bool(meta.get("rent_estimate")),
     )
 
 

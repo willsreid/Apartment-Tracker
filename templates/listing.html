@@ -56,6 +56,9 @@
         <div class="field"><label>Baths</label><input type="number" step="0.5" name="baths" value="{{ l.baths or '' }}"></div>
         <div class="field"><label>Sqft</label><input type="number" name="sqft" value="{{ l.sqft or '' }}"></div>
       </div>
+      <p class="muted small" style="margin-top:8px">
+        Auto-filled rent is Zillow's <em>Rent Zestimate</em> when a unit isn't actively listed, and always comes from the same unit as the sqft. Open the Zillow link above to confirm the exact asking price.
+      </p>
     </section>
 
     <section class="card">
