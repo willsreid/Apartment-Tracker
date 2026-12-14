@@ -625,6 +625,22 @@ def api_refetch():
     return jsonify(ok=True, updated=len(rows))
 
 
+@app.route("/api/listing/<int:id>/refetch", methods=["POST"])
+def api_listing_refetch(id):
+    """Re-resolve one listing (name, price, beds, baths, sqft, direct URL)."""
+    l = _get_listing(id)
+    if l is None:
+        return jsonify(ok=False, error="not found"), 404
+    _geocode_and_enrich(l)
+    l.review_reason = _review_reason(l)
+    l.needs_review = bool(l.review_reason)
+    db.session.commit()
+    return jsonify(
+        ok=True, id=l.id, name=l.name, price=l.price, beds=l.beds,
+        baths=l.baths, sqft=l.sqft, zillow_url=l.zillow_url,
+    )
+
+
 # --- phone upload (client-side OCR) ----------------------------------------
 
 def _decode_b64(value):

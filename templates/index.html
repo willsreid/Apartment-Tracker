@@ -3,6 +3,7 @@
 <div class="space-between mb">
   <h1>My Apartments <span class="muted small">({{ listing_count }} total)</span></h1>
   <div class="flex">
+    <button class="btn secondary" id="refresh-all" type="button" title="Re-fetch rent, beds, baths, sqft and the listing link for every listing shown">↻ Refresh details</button>
     <a class="btn secondary" href="{{ url_for('export_csv') }}">⬇ Export CSV</a>
   </div>
 </div>
@@ -129,6 +130,28 @@
 document.getElementById('select-all').addEventListener('change', function (e) {
   document.querySelectorAll('.compare-check').forEach(function (c) { c.checked = e.target.checked; });
 });
+
+(function () {
+  var btn = document.getElementById('refresh-all');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    var ids = Array.prototype.map.call(
+      document.querySelectorAll('.compare-check'),
+      function (c) { return c.value; }
+    );
+    if (!ids.length) return;
+    btn.disabled = true;
+    var done = 0;
+    (function step() {
+      if (done >= ids.length) { window.location.reload(); return; }
+      btn.textContent = '↻ Re-fetching ' + (done + 1) + '/' + ids.length + '…';
+      fetch('/api/listing/' + ids[done] + '/refetch', { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .catch(function () {})
+        .then(function () { done += 1; step(); });
+    })();
+  });
+})();
 </script>
 {% endblock %}
 
