@@ -206,14 +206,17 @@ def _looks_like_listing_url(u):
 
 
 def _street_parts(s):
-    """Return (house number, first street word) from an address-ish string."""
+    """Return (house number, first street token) from an address-ish string.
+
+    The first token keeps digits so '16th' and '17th' don't collide."""
     m = re.match(r"\s*(\d{1,6})\s+(.*)", s or "")
     if not m:
         return None, None
     num = m.group(1)
-    words = re.findall(r"[A-Za-z]+", m.group(2).lower())
-    words = [w for w in words if w not in {"n", "s", "e", "w", "ne", "nw", "se", "sw"}]
-    return num, (words[0] if words else None)
+    toks = re.split(r"[\s,]+", m.group(2).strip())
+    toks = [t for t in toks if t and t.lower() not in {"n", "s", "e", "w", "ne", "nw", "se", "sw"}]
+    key = re.sub(r"[^a-z0-9]", "", (toks[0] if toks else "").lower())
+    return num, (key or None)
 
 
 def _same_address(req, got):
@@ -259,33 +262,106 @@ def _rank_candidates(cands, address):
     return sorted(cands, key=score, reverse=True)
 
 
-def enrich(name, address, budget=12.0):
+def _zpid_url(zpid):
+    # Zillow redirects this to the full /homedetails/<slug>/<zpid>_zpid/ URL.
+    return f"https://www.zillow.com/homedetails/{zpid}_zpid/"
+
+
+def _parse_jina_text(text):
+    """Parse price/beds/baths/sqft from Jina Reader's markdown of a Zillow page."""
+    data = {}
+    if not text:
+        return data
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\s*beds?\s+(\d+(?:\.\d+)?)\s*baths?\s+([\d,]+)\s*sqft",
+        text, re.I,
+    )
+    if m:
+        data["beds"] = float(m.group(1))
+        data["baths"] = float(m.group(2))
+        data["sqft"] = int(m.group(3).replace(",", ""))
+    if "beds" not in data:
+        mb = re.search(r"Bedrooms?:\s*(\d+(?:\.\d+)?)", text, re.I)
+        mt = re.search(r"Bathrooms?:\s*(\d+(?:\.\d+)?)", text, re.I)
+        if mb:
+            data["beds"] = float(mb.group(1))
+        if mt:
+            data["baths"] = float(mt.group(1))
+    if "sqft" not in data:
+        ms = re.search(r"(?:livable area:\s*)?([\d,]{2,})\s*sqft", text, re.I)
+        if ms:
+            data["sqft"] = int(ms.group(1).replace(",", ""))
+    mp = re.search(r"\$([\d,]{3,})\s*/\s*mo\b", text)
+    if mp:
+        val = int(mp.group(1).replace(",", ""))
+        if val < 12000:
+            data["price"] = val
+    return data
+
+
+def _fetch_via_jina(url, timeout=25):
+    """Read a page through r.jina.ai, which fetches from an unblocked IP."""
+    code, body, _ = _http_get("https://r.jina.ai/" + url, timeout=timeout)
+    if body and (code is None or code < 400):
+        return body
+    return ""
+
+
+def _collect_listing(url, deadline):
+    """Fetch one listing (direct, then Jina) and return (data, resolved_url)."""
+    data = {}
+    final_url = url
+    code, html, final = _http_get(url, timeout=min(8, max(3, deadline - time.time())))
+    if html and (code is None or code < 400) and _looks_like_listing_url(final):
+        data = _parse_zillow_html(html)
+        if final and "zillow.com" in final:
+            final_url = final
+    if data.get("price") is None or data.get("beds") is None:
+        remaining = deadline - time.time()
+        if remaining > 3:
+            jt = _fetch_via_jina(final_url, timeout=max(6, min(25, remaining)))
+            if jt:
+                jd = _parse_jina_text(jt)
+                for k in ("beds", "baths", "sqft", "price", "name"):
+                    if data.get(k) is None and jd.get(k) is not None:
+                        data[k] = jd[k]
+    return data, final_url
+
+
+def enrich(name, address, budget=30.0):
     """Given a name and address, return a dict of enriched fields.
 
-    Resolves the address to a Zillow listing via autocomplete, then reads that
-    listing's JSON-LD for price, beds, baths and sqft. Best-effort and
-    time-boxed; failures leave fields blank for manual entry.
+    Resolve the address to Zillow listings via autocomplete, then read rent,
+    beds, baths, sqft and the direct URL. Prefers the whole-building entry but
+    falls through to a unit when the building has no rent. Zillow blocks
+    datacenter IPs on detail pages, so the direct fetch falls back to Jina
+    Reader. Best-effort and time-boxed; failures stay blank.
     """
     result = {}
     if not address:
         return result
     deadline = time.time() + budget
+
     cands = _autocomplete(address)
-    for zpid, display in _rank_candidates(cands, address)[:3]:
-        if time.time() > deadline - 1:
+    ranked = [c for c in _rank_candidates(cands, address) if _same_address(address, c[1])]
+    if not ranked:
+        return result
+
+    best = None  # (data, url) — first candidate that carries a price
+    for zpid, _display in ranked[:3]:
+        if time.time() > deadline - 2:
             break
-        url = f"https://www.zillow.com/homedetails/{zpid}_zpid/"
-        code, html, final = _http_get(url, timeout=max(3, min(10, deadline - time.time())))
-        if not html or (code is not None and code >= 400):
-            continue
-        data = _parse_zillow_html(html)
-        if not _same_address(address, data.get("street") or display):
-            continue
-        result["zillow_url"] = _clean_url(final)
-        for key in ("beds", "baths", "sqft", "price", "name"):
-            if data.get(key) is not None:
-                result[key] = data[key]
-        if result.get("price") is not None:
+        data, url = _collect_listing(_zpid_url(zpid), deadline)
+        if best is None:
+            best = (data, url)
+        if data.get("price") is not None:
+            best = (data, url)
             break
+
+    data, url = best
+    result["zillow_url"] = _clean_url(url)
+    for key in ("beds", "baths", "sqft", "price", "name"):
+        if data.get(key) is not None:
+            result[key] = data[key]
     return result
 

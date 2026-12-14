@@ -274,7 +274,7 @@ def _geocode_and_enrich(listing):
             changed = True
 
     try:
-        enriched = enrich.enrich(listing.name, listing.address, budget=8) or {}
+        enriched = enrich.enrich(listing.name, listing.address, budget=25) or {}
     except Exception:
         enriched = {}
 
