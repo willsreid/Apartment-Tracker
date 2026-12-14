@@ -201,12 +201,22 @@ _NAME_FIXES = (
 )
 
 
-def _clean_name(line):
-    s = line.strip().strip("•·|@").strip()
-    s = re.sub(r"\s+@\s*$", "", s).strip()
+def clean_name(line):
+    s = (line or "").strip()
+    # Drop anything that isn't a letter/digit/space or common name punctuation,
+    # which removes OCR crud like the verified tick reading as "©", "ⓘ", "✓".
+    s = re.sub(r"[^\w\s&'.\-]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    # A lone trailing letter left over from an icon ("The Savona J").
+    s = re.sub(r"\s+[A-Za-z]$", "", s).strip()
+    s = s.strip(" -.,;:")
     for bad, good in _NAME_FIXES:
         s = s.replace(bad, good)
     return s
+
+
+_clean_name = clean_name  # backwards-compatible alias
+
 
 
 # Names that are really map chrome or Zillow buttons — safe to clear on re-parse.

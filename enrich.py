@@ -1,9 +1,10 @@
 """Best-effort listing enrichment by scraping Zillow.
 
-Zillow has no public API and blocks bots aggressively, so this is intentionally
-best-effort: it finds a Zillow listing URL via a web search, fetches the page,
-and parses JSON-LD / meta tags / visible text for price, beds, baths and sqft.
-Failures return partial or empty data; the app always offers manual editing.
+Given an address, fetch Zillow's page for that address. Zillow redirects the
+address URL to the matching listing page (``/homedetails/..._zpid/``), whose
+JSON-LD / meta tags / visible text carry the price, beds, baths, sqft and
+building name. Everything here is best-effort and time-boxed: failures return
+partial or empty data and the app always offers manual editing.
 """
 import json
 import re
@@ -21,7 +22,15 @@ _HEADERS = {
 
 
 def _http_get(url, timeout=10):
-    """GET with curl_cffi (TLS impersonation), falling back to httpx."""
+    """GET preferring httpx, falling back to curl_cffi (TLS impersonation)."""
+    try:
+        import httpx
+
+        r = httpx.get(url, headers=_HEADERS, timeout=timeout, follow_redirects=True)
+        if r.text:
+            return r.status_code, r.text, str(r.url)
+    except Exception:
+        pass
     try:
         from curl_cffi import requests as creq
 
@@ -29,13 +38,6 @@ def _http_get(url, timeout=10):
             url, headers=_HEADERS, impersonate="chrome",
             timeout=timeout, allow_redirects=True,
         )
-        return r.status_code, r.text or "", str(r.url)
-    except Exception:
-        pass
-    try:
-        import httpx
-
-        r = httpx.get(url, headers=_HEADERS, timeout=timeout, follow_redirects=True)
         return r.status_code, r.text or "", str(r.url)
     except Exception:
         return None, "", url
@@ -48,8 +50,17 @@ def _clean_url(u):
     return u
 
 
+def _address_slug(address):
+    return re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
+
+
+def _search_url(address):
+    slug = _address_slug(address)
+    return f"https://www.zillow.com/homes/{slug}_rb/" if slug else ""
+
+
 def _find_zillow_url(name, address, deadline):
-    """Search the web for a Zillow listing URL (bounded by ``deadline``)."""
+    """Search the web for a Zillow listing URL (fallback, bounded)."""
     query = " ".join(x for x in [name, address, "zillow"] if x)
     qs = urllib.parse.quote_plus(query)
     for search_url in (
@@ -62,12 +73,10 @@ def _find_zillow_url(name, address, deadline):
         code, html, _ = _http_get(search_url, timeout=min(10, remaining))
         if not html:
             continue
-        # DuckDuckGo hides the target URL in uddg= redirect params.
         for m in re.finditer(r"uddg=([^&\"]+)", html):
             target = urllib.parse.unquote(m.group(1))
             if "zillow.com" in target:
                 return _clean_url(target.split("&")[0])
-        # Any direct zillow.com link in the results.
         for m in re.finditer(r"https?://[^\s\"'<>]*zillow\.com[^\s\"'<>]*", html):
             return _clean_url(m.group(0))
     return None
@@ -80,45 +89,61 @@ def _num(v):
         return None
 
 
-def _walk_jsonld(item, depth=0):
-    out = {}
+def _walk_jsonld(item, depth=0, out=None):
+    if out is None:
+        out = {}
     if depth > 8 or not isinstance(item, dict):
         return out
-    if "numberOfRooms" in item or "floorSize" in item or (
-        "price" in item and "address" in item
-    ):
-        if item.get("numberOfRooms") is not None:
-            out["beds"] = _num(item.get("numberOfRooms"))
-        fs = item.get("floorSize")
-        if isinstance(fs, dict) and fs.get("value") is not None:
-            out["sqft"] = _num(fs.get("value"))
-        if item.get("price") is not None:
-            out["price"] = _num(item.get("price"))
-        addr = item.get("address")
-        if isinstance(addr, dict) and addr.get("streetAddress"):
-            out["address"] = addr["streetAddress"]
+
+    def put(k, v):
+        if v is not None and k not in out:
+            out[k] = v
+
+    put("beds", _num(item.get("numberOfBedrooms")))
+    put("baths", _num(item.get("numberOfBathroomsTotal") or item.get("numberOfFullBathrooms")))
+    fs = item.get("floorSize")
+    if isinstance(fs, dict):
+        put("sqft", _num(fs.get("value")))
+    put("business_function", item.get("businessFunction"))
+    u = item.get("url")
+    if isinstance(u, str) and "zillow.com" in u:
+        put("url", u)
+    put("price", _num(item.get("price")))
+    put("description", item.get("description"))
+    addr = item.get("address")
+    if isinstance(addr, dict):
+        put("street", addr.get("streetAddress"))
     for v in item.values():
         if isinstance(v, dict):
-            out.update(_walk_jsonld(v, depth + 1))
+            _walk_jsonld(v, depth + 1, out)
         elif isinstance(v, list):
             for e in v:
                 if isinstance(e, dict):
-                    out.update(_walk_jsonld(e, depth + 1))
+                    _walk_jsonld(e, depth + 1, out)
     return out
 
 
-def _parse_meta(html, prop):
+
+def _name_from_text(text):
+    """Pull a building name out of a description like 'Welcome to X Apartments'."""
+    if not text:
+        return ""
     m = re.search(
-        r'<meta[^>]*(?:property|name)=["\']' + re.escape(prop)
-        + r'["\'][^>]*content=["\']([^"\']*)',
-        html,
+        r"(?:welcome to|introducing|now leasing:?|discover|experience)\s+"
+        r"([A-Z][A-Za-z0-9&'.\-]*(?:\s+[A-Z][A-Za-z0-9&'.\-]*){0,4}?)"
+        r"(?=[,.\u2014!]|\s+(?:a|an|is|at|in|on|the|where|located|featuring)\b)",
+        text,
         re.I,
     )
-    return m.group(1) if m else None
+    if m:
+        cand = m.group(1).strip(" .")
+        if len(cand) >= 3 and not re.search(r"\d", cand):
+            return cand
+    return ""
+
 
 def _parse_zillow_html(html):
     data = {}
-    # 1) JSON-LD (SEO structured data) is the most stable source.
     for m in re.finditer(
         r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S
     ):
@@ -127,72 +152,140 @@ def _parse_zillow_html(html):
         except (json.JSONDecodeError, ValueError):
             continue
         for item in obj if isinstance(obj, list) else [obj]:
-            data.update(_walk_jsonld(item))
+            _walk_jsonld(item, 0, data)
 
-    # 2) Fall back to regex on visible text for "2 bd 1 ba 850 sqft".
-    if "sqft" not in data or "beds" not in data:
-        text = re.sub(r"<[^>]+>", " ", html)
-        if "sqft" not in data:
-            m = re.search(r"([\d,]{2,})\s*(?:sq\.?\s?ft|square\s*feet)", text, re.I)
-            if m:
-                data["sqft"] = int(m.group(1).replace(",", ""))
-        if "beds" not in data or "baths" not in data:
-            m = re.search(
-                r"\b(\d+)\s*(?:bd|bed|beds)\b[^0-9]{0,20}\b(\d+(?:\.\d+)?)\s*(?:ba|bath)\b",
-                text, re.I,
-            )
-            if m:
-                data.setdefault("beds", float(m.group(1)))
-                data.setdefault("baths", float(m.group(2)))
-        if "price" not in data:
-            m = re.search(r"\$\s?([\d,]{3,})(?:\.\d{2})?", text)
-            if m:
-                data["price"] = int(m.group(1).replace(",", ""))
+    # Price: a sale price is not a monthly rent — ignore it and look for a rent.
+    bf = (data.get("business_function") or "").lower()
+    if "sell" in bf or "sale" in bf:
+        data.pop("price", None)
+    if "price" not in data:
+        for m in re.finditer(r"\$([\d,]{3,})\s*/\s*mo\b", html):
+            val = int(m.group(1).replace(",", ""))
+            if val < 12000:  # ignore whole-building aggregates
+                data["price"] = val
+                break
 
-    # 3) Title/description meta as a last resort for beds/baths.
-    desc = _parse_meta(html, "og:description")
-    if desc:
-        m = re.search(
-            r"\b(\d+)\s*(?:bd|bed)\b[^0-9]{0,20}\b(\d+(?:\.\d+)?)\s*(?:ba|bath)\b",
-            desc, re.I,
-        )
+    # Visible text fallback for beds/baths/sqft.
+    text = re.sub(r"<[^>]+>", " ", html)
+    if "sqft" not in data:
+        m = re.search(r"([\d,]{2,})\s*(?:sq\.?\s?ft|square\s*feet)", text, re.I)
         if m:
-            data.setdefault("beds", float(m.group(1)))
-            data.setdefault("baths", float(m.group(2)))
-        if "sqft" not in data:
-            m = re.search(r"([\d,]{2,})\s*(?:sq\.?\s?ft|square\s*feet)", desc, re.I)
-            if m:
-                data["sqft"] = int(m.group(1).replace(",", ""))
+            data["sqft"] = int(m.group(1).replace(",", ""))
+    if "beds" not in data:
+        m = re.search(r"\b(\d+)\s*(?:bd|bed|beds|br)\b", text, re.I)
+        if m:
+            data["beds"] = float(m.group(1))
+    if "baths" not in data:
+        m = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:ba|bath|baths)\b", text, re.I)
+        if m:
+            data["baths"] = float(m.group(1))
+
+    # Last resort: og:description ("... has 24 bedrooms and 24 bathrooms ...").
+    m = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']*)', html, re.I)
+    desc = m.group(1) if m else ""
+    if desc:
+        mb = re.search(r"(\d+)\s*bedrooms?", desc, re.I)
+        mt = re.search(r"(\d+(?:\.\d+)?)\s*bathrooms?", desc, re.I)
+        ms = re.search(r"([\d,]{2,})\s*square feet", desc, re.I)
+        if "beds" not in data and mb:
+            data["beds"] = float(mb.group(1))
+        if "baths" not in data and mt:
+            data["baths"] = float(mt.group(1))
+        if "sqft" not in data and ms:
+            data["sqft"] = int(ms.group(1).replace(",", ""))
+
+    name = _name_from_text(data.get("description") or "") or _name_from_text(desc)
+    if name:
+        data["name"] = name
     return data
 
 
-def _zillow_search_url(address):
-    slug = re.sub(r"[^a-z0-9]+", "-", (address or "").lower()).strip("-")
-    if slug:
-        return f"https://www.zillow.com/homes/{slug}_rb/"
-    return "https://www.zillow.com/homes/portland-or_rb/"
+def _looks_like_listing_url(u):
+    u = u or ""
+    return any(tok in u for tok in ("/homedetails/", "/apartments/", "_zpid", "/building/"))
+
+
+def _street_parts(s):
+    """Return (house number, first street word) from an address-ish string."""
+    m = re.match(r"\s*(\d{1,6})\s+(.*)", s or "")
+    if not m:
+        return None, None
+    num = m.group(1)
+    words = re.findall(r"[A-Za-z]+", m.group(2).lower())
+    words = [w for w in words if w not in {"n", "s", "e", "w", "ne", "nw", "se", "sw"}]
+    return num, (words[0] if words else None)
+
+
+def _same_address(req, got):
+    rn, rw = _street_parts(req)
+    gn, gw = _street_parts(got)
+    if not rn or not gn or rn != gn:
+        return False
+    if not rw or not gw:
+        return True
+    return rw == gw
+
+
+def _autocomplete(address):
+    """Return [(zpid, display)] candidates from Zillow's address autocomplete."""
+    url = ("https://www.zillowstatic.com/autocomplete/v3/suggestions?q="
+           + urllib.parse.quote_plus(address or ""))
+    code, body, _ = _http_get(url, timeout=8)
+    out = []
+    if not body:
+        return out
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return out
+    for grp in data.get("results") or []:
+        if not isinstance(grp, dict):
+            continue
+        zpid = (grp.get("metaData") or {}).get("zpid")
+        if zpid:
+            out.append((str(zpid), grp.get("display") or ""))
+    return out
+
+
+def _rank_candidates(cands, address):
+    def score(item):
+        _zpid, display = item
+        s = 0
+        if _same_address(address, display):
+            s += 3
+        if "#" not in display:  # prefer the whole-building entry over a unit
+            s += 1
+        return s
+    return sorted(cands, key=score, reverse=True)
 
 
 def enrich(name, address, budget=12.0):
     """Given a name and address, return a dict of enriched fields.
 
-    Best-effort and time-boxed: the whole lookup (web search + Zillow page)
-    is capped at ``budget`` seconds so an upload never stalls on a slow or
-    bot-blocked scraper. Missing data simply stays blank.
+    Resolves the address to a Zillow listing via autocomplete, then reads that
+    listing's JSON-LD for price, beds, baths and sqft. Best-effort and
+    time-boxed; failures leave fields blank for manual entry.
     """
     result = {}
+    if not address:
+        return result
     deadline = time.time() + budget
-    url = _find_zillow_url(name, address, deadline)
-    if url:
-        result["zillow_url"] = url
-        remaining = deadline - time.time()
-        if remaining > 1:
-            code, html, final = _http_get(url, timeout=min(10, remaining))
-            if html:
-                result.update(_parse_zillow_html(html))
-            if final and "zillow.com" in final:
-                result["zillow_url"] = _clean_url(final)
-    else:
-        result["zillow_url"] = _zillow_search_url(address)
+    cands = _autocomplete(address)
+    for zpid, display in _rank_candidates(cands, address)[:3]:
+        if time.time() > deadline - 1:
+            break
+        url = f"https://www.zillow.com/homedetails/{zpid}_zpid/"
+        code, html, final = _http_get(url, timeout=max(3, min(10, deadline - time.time())))
+        if not html or (code is not None and code >= 400):
+            continue
+        data = _parse_zillow_html(html)
+        if not _same_address(address, data.get("street") or display):
+            continue
+        result["zillow_url"] = _clean_url(final)
+        for key in ("beds", "baths", "sqft", "price", "name"):
+            if data.get(key) is not None:
+                result[key] = data[key]
+        if result.get("price") is not None:
+            break
     return result
 

@@ -23,7 +23,7 @@ from config import DEFAULT_SETTINGS
 from models import (AMENITY_OPTIONS, LAUNDRY_TYPES, PARKING_TYPES, PRIORITIES,
                     STATUSES, UTILITY_OPTIONS, ActivityLog, Listing, Setting, db)
 from dedupe import normalize_address
-from extract import extract_fields
+from extract import extract_fields, clean_name
 import enrich
 import geocode
 
@@ -265,16 +265,33 @@ def _geocode_and_enrich(listing):
             listing.longitude = geo["lng"]
             listing.neighborhood = geo.get("neighborhood") or listing.neighborhood
             changed = True
+
+    # Clean OCR junk from an existing (possibly garbled) name.
+    if listing.name:
+        cleaned = clean_name(listing.name)
+        if cleaned != listing.name:
+            listing.name = cleaned
+            changed = True
+
     try:
-        enriched = enrich.enrich(listing.name, listing.address) or {}
+        enriched = enrich.enrich(listing.name, listing.address, budget=8) or {}
     except Exception:
         enriched = {}
+
     if enriched.get("zillow_url"):
-        listing.zillow_url = enriched["zillow_url"]
-        changed = True
+        if listing.zillow_url != enriched["zillow_url"]:
+            listing.zillow_url = enriched["zillow_url"]
+            changed = True
     elif listing.address and not listing.zillow_url:
         listing.zillow_url = _zillow_link(listing.address)
         changed = True
+
+    # Prefer a clean, name-like enriched name (never a bare address/number).
+    nm = enriched.get("name")
+    if nm and not re.search(r"\d", nm) and nm != listing.name:
+        listing.name = nm
+        changed = True
+
     for key, attr in (("price", "price"), ("beds", "beds"),
                       ("baths", "baths"), ("sqft", "sqft")):
         val = enriched.get(key)
@@ -678,11 +695,12 @@ def api_create_listing():
     db.session.add(listing)
     db.session.commit()
 
-    # Try to upgrade to the direct Zillow listing URL (bounded, best-effort).
-    direct = _find_direct_url(name, address)
-    if direct:
-        listing.zillow_url = direct
+    # Resolve/enrich from the listing's own Zillow page (best-effort, bounded).
+    try:
+        _geocode_and_enrich(listing)
         db.session.commit()
+    except Exception:
+        db.session.rollback()
 
     listing.review_reason = _review_reason(listing)
     listing.needs_review = bool(listing.review_reason)
