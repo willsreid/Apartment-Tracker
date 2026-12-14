@@ -213,21 +213,30 @@ def _looks_like_listing_url(u):
 def _street_parts(s):
     """Return (house number, first street token) from an address-ish string.
 
-    The first token keeps digits so '16th' and '17th' don't collide."""
-    m = re.match(r"\s*(\d{1,6})\s+(.*)", s or "")
+    The house number may be a range like ``7002-7140`` (Zillow uses these for
+    multi-unit buildings). The first token keeps digits so '16th' and '17th'
+    don't collide."""
+    m = re.match(r"\s*(\d{1,6}(?:\s*[-\u2013]\s*\d{1,6})?)\s+(.*)", s or "")
     if not m:
         return None, None
-    num = m.group(1)
+    num = re.sub(r"\s+", "", m.group(1))
     toks = re.split(r"[\s,]+", m.group(2).strip())
     toks = [t for t in toks if t and t.lower() not in {"n", "s", "e", "w", "ne", "nw", "se", "sw"}]
     key = re.sub(r"[^a-z0-9]", "", (toks[0] if toks else "").lower())
     return num, (key or None)
 
 
+def _numbers(s):
+    return [int(x) for x in re.findall(r"\d+", s or "")]
+
+
 def _same_address(req, got):
     rn, rw = _street_parts(req)
     gn, gw = _street_parts(got)
-    if not rn or not gn or rn != gn:
+    if not rn or not gn:
+        return False
+    # Share at least one house number (handles "7002-7140" style ranges).
+    if not (set(_numbers(rn)) & set(_numbers(gn))):
         return False
     if not rw or not gw:
         return True
