@@ -110,7 +110,8 @@
       {% if l.rating %}<div class="stars">{{ "★" * l.rating }}{{ "☆" * (5 - l.rating) }}</div>{% endif %}
       <div class="foot">
         <label class="check small"><input type="checkbox" class="compare-check" value="{{ l.id }}"> compare</label>
-        {% if l.zillow_url %}<a class="btn secondary small" href="{{ l.zillow_url }}" target="_blank" rel="noopener">Zillow ↗</a>{% endif %}
+        {% if for_rent_url(l) %}<a class="btn secondary small" href="{{ for_rent_url(l) }}" target="_blank" rel="noopener" title="For-rent listings near this address on Zillow">Rentals ↗</a>{% endif %}
+        {% if l.zillow_url %}<a class="btn secondary small" href="{{ l.zillow_url }}" target="_blank" rel="noopener" title="Zillow property record with the Rent Zestimate">{{ 'Record ↗' if 'zillow.com' in l.zillow_url else 'Zillow ↗' }}</a>{% endif %}
         <a class="btn small" href="{{ url_for('listing_detail', id=l.id) }}">Open</a>
       </div>
     </div>
@@ -124,7 +125,7 @@
   {% endfor %}
 </div>
 <p class="muted small" style="margin-top:14px">
-  Rents are best-effort from Zillow (a <em>Rent Zestimate</em> when a unit isn't actively listed); price and sqft always come from the same unit. Tap the Zillow link to confirm the exact asking price.
+  Rents are best-effort from Zillow (a <em>Rent Zestimate</em> when a unit isn't actively listed); price and sqft always come from the same unit. <strong>Rentals ↗</strong> opens Zillow's for-rent listings for the ZIP; <strong>Record ↗</strong> opens the exact building page where the Rent Zestimate is shown.
 </p>
 {% endblock %}
 

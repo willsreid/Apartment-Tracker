@@ -10,7 +10,8 @@
     </div>
   </div>
   <div class="flex">
-    {% if l.zillow_url %}<a class="btn green" href="{{ l.zillow_url }}" target="_blank" rel="noopener">Zillow ↗</a>{% endif %}
+    {% if for_rent_url(l) %}<a class="btn green" href="{{ for_rent_url(l) }}" target="_blank" rel="noopener" title="For-rent listings near this address on Zillow">For rent ↗</a>{% endif %}
+    {% if l.zillow_url %}<a class="btn secondary" href="{{ l.zillow_url }}" target="_blank" rel="noopener" title="Zillow property record with the Rent Zestimate">{{ 'Rent Zestimate ↗' if 'zillow.com' in l.zillow_url else 'Zillow ↗' }}</a>{% endif %}
     <form method="post" action="{{ url_for('listing_refetch', id=l.id) }}">
       <button class="btn" type="submit">🔄 Re-fetch data</button>
     </form>
@@ -57,7 +58,7 @@
         <div class="field"><label>Sqft</label><input type="number" name="sqft" value="{{ l.sqft or '' }}"></div>
       </div>
       <p class="muted small" style="margin-top:8px">
-        Auto-filled rent is Zillow's <em>Rent Zestimate</em> when a unit isn't actively listed, and always comes from the same unit as the sqft. Open the Zillow link above to confirm the exact asking price.
+        Auto-filled rent is Zillow's <em>Rent Zestimate</em> when a unit isn't actively listed, and always comes from the same unit as the sqft. <strong>For rent</strong> opens Zillow's current rental listings for this ZIP (never the for-sale page); <strong>Rent Zestimate</strong> opens this building's exact property record where the estimate is shown.
       </p>
     </section>
 

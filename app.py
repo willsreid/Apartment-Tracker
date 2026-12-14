@@ -184,6 +184,50 @@ def _zillow_link(address):
     return "https://www.google.com/search?q=" + quote_plus(f"{address} site:zillow.com")
 
 
+def _slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+
+
+def _for_rent_url(listing):
+    """Link to Zillow's *for-rent* results for this listing, never the for-sale page.
+
+    Many multi-unit addresses only exist on Zillow as a "Multiple Occupancy"
+    property record (``businessFunction: Sell``) that merely carries a Rent
+    Zestimate -- there is no standalone for-rent listing.  Linking straight to
+    that record drops people on a for-sale page, which is confusing.  Instead we
+    point at the ZIP's rental search (scoped to the listing's bedroom count when
+    possible); the exact record is offered separately as the Rent Zestimate
+    source.
+    """
+    zipc = (getattr(listing, "zip_code", "") or "").strip()
+    city = _slugify(getattr(listing, "city", ""))
+    state = _slugify(getattr(listing, "state", "")) or "or"
+    if not (re.fullmatch(r"\d{5}", zipc) and city):
+        m = re.search(
+            r",\s*([A-Za-z .'\-]+?),\s*([A-Za-z]{2})\s+(\d{5})",
+            getattr(listing, "address", "") or "",
+        )
+        if m:
+            if not re.fullmatch(r"\d{5}", zipc):
+                zipc = m.group(3)
+            if not city:
+                city = _slugify(m.group(1))
+            if not (getattr(listing, "state", "") or "").strip():
+                state = _slugify(m.group(2))
+    seg = ""
+    try:
+        beds = getattr(listing, "beds", None)
+        if beds is not None and int(beds) in (1, 2):
+            seg = f"{int(beds)}-bedroom/"
+    except (TypeError, ValueError):
+        seg = ""
+    if city and zipc:
+        return f"https://www.zillow.com/{city}-{state}-{zipc}/rentals/{seg}"
+    if city:
+        return f"https://www.zillow.com/{city}-{state}/rentals/{seg}"
+    return ""
+
+
 def _find_direct_url(name, address, budget=5):
     """Find the direct Zillow listing URL for a name/address (bounded search)."""
     try:
@@ -325,6 +369,7 @@ def inject_globals():
         "review_count": Listing.query.filter(Listing.needs_review.is_(True)).count(),
         "listing_count": Listing.query.count(),
         "auth_enabled": bool(PASSWORD),
+        "for_rent_url": _for_rent_url,
     }
 
 
@@ -648,6 +693,7 @@ def api_listing_refetch(id):
     return jsonify(
         ok=True, id=l.id, name=l.name, price=l.price, beds=l.beds,
         baths=l.baths, sqft=l.sqft, zillow_url=l.zillow_url,
+        for_rent_url=_for_rent_url(l),
         note=meta.get("unit_note"),
         price_low=meta.get("price_low"),
         price_high=meta.get("price_high"),
